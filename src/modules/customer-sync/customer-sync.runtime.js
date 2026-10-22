@@ -9,12 +9,17 @@ import { createSyncQueue } from './customer-sync.queue.js'
 
 export const syncQueue = createSyncQueue({
   repo: customerSyncRepository,
-  runJob: (run) =>
-    runZoneFetch({
+  runJob: async (run) => {
+    const client = getSynnefoClient()
+    const outcome = await runZoneFetch({
       run,
-      client: getSynnefoClient(),
+      client,
       repo: customerSyncRepository,
       customerService,
       recordLog: (entry) => systemLogService.recordLog(entry),
-    }),
+    })
+    // Drop the cached session so the next manual fetch logs in afresh.
+    if (outcome?.loginFailed) client.reset?.()
+    return outcome
+  },
 })

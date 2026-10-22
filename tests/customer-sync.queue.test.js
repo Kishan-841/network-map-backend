@@ -11,10 +11,28 @@ function fakeRepo(runs) {
     nextQueued: vi.fn(async () => queued.shift() ?? null),
     updateRun: vi.fn(async () => ({})),
     failRunning: vi.fn(async () => 2),
+    failQueued: vi.fn(async () => { const n = queued.length; queued.length = 0; return n }),
   }
 }
 
 describe('createSyncQueue', () => {
+  it('a failed login fails the other queued runs and stops; a later kick runs new work', async () => {
+    const repo = fakeRepo([{ id: 'a' }, { id: 'b' }, { id: 'c' }])
+    const runJob = vi.fn(async () => ({ loginFailed: true }))
+    const q = createSyncQueue({ repo, runJob, log: silent })
+    q.kick()
+    await tick()
+    expect(runJob).toHaveBeenCalledTimes(1)
+    expect(repo.failQueued).toHaveBeenCalledWith('Not started — Synnefo login failed')
+    expect(repo.queued).toHaveLength(0)
+    runJob.mockImplementation(async () => ({}))
+    repo.queued.push({ id: 'd' })
+    q.kick()
+    await tick()
+    expect(runJob).toHaveBeenCalledTimes(2)
+    expect(runJob.mock.calls[1][0].id).toBe('d')
+  })
+
   it('runs one at a time', async () => {
     const repo = fakeRepo([{ id: 'a' }, { id: 'b' }])
     const started = []

@@ -22,7 +22,7 @@ const schemaReason = (issue) =>
 const isActive = (status) => String(status ?? '').trim().toLowerCase() === 'active'
 
 /**
- * Reads one zone's Active customers from Synnefo page by page, checks the read
+ * Reads one zone's customers (all statuses; only Active rows are written) from Synnefo page by page, checks the read
  * is complete, resolves buildings and upserts through the customer import
  * rules. Owns the run row's lifecycle: RUNNING → DONE or FAILED, always with
  * `finishedAt`. Nothing is written unless every page was read and the row
@@ -38,7 +38,7 @@ const isActive = (status) => String(status ?? '').trim().toLowerCase() === 'acti
  *   recordLog: (entry: object) => unknown,
  *   now?: () => number, timeLimitMs?: number, maxPages?: number, maxConsecutiveErrors?: number,
  * }} deps
- * @returns {Promise<void>}
+ * @returns {Promise<{ loginFailed?: true }>} `loginFailed` tells the queue to stop
  */
 export async function runZoneFetch({
   run,
@@ -48,12 +48,13 @@ export async function runZoneFetch({
   recordLog,
   now = Date.now,
   timeLimitMs = 900_000,
-  maxPages = 200,
+  maxPages = 400,
   maxConsecutiveErrors = 3,
 }) {
   const zoneName = run.zoneName
   const dryRun = Boolean(run.dryRun)
   const startedAt = now()
+  let loginFailed = false
 
   // Fire-and-forget, like systemLogService.recordLog itself; dry runs log nothing.
   const log = (entry) => {
@@ -75,7 +76,10 @@ export async function runZoneFetch({
         consecutiveErrors = 0
         return out
       } catch (err) {
-        if (err instanceof SynnefoLoginError) throw new StopRun('Synnefo login failed')
+        if (err instanceof SynnefoLoginError) {
+          loginFailed = true
+          throw new StopRun('Synnefo login failed')
+        }
         if (err instanceof SynnefoLayoutError) throw new StopRun('Synnefo page layout changed')
         if (!(err instanceof SynnefoRequestError)) throw err
         consecutiveErrors += 1
@@ -110,7 +114,7 @@ export async function runZoneFetch({
       return
     }
     if (pagesTotal > maxPages) {
-      throw new StopRun(`Zone too large (${first.total} customers) — pick a narrower zone`)
+      throw new StopRun(`Zone too large (${first.total} rows in Synnefo) — pick a narrower zone`)
     }
     // Never ask for a page past pagesTotal (from page 1), even if the total grows.
     for (let page = 2; page <= pagesTotal; page++) {
@@ -256,5 +260,7 @@ export async function runZoneFetch({
       status: 'FAILED',
       errorMessage: message,
     })
+    if (loginFailed) return { loginFailed: true }
   }
+  return {}
 }

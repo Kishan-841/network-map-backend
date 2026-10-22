@@ -28,7 +28,12 @@ export function createSyncQueue({ repo, runJob, log = console }) {
           break
         }
         try {
-          await runJob(run)
+          const outcome = await runJob(run)
+          if (outcome?.loginFailed) {
+            // Retrying with the same bad password would hammer Synnefo's login.
+            await repo.failQueued('Not started — Synnefo login failed').catch(() => {})
+            break
+          }
         } catch (err) {
           log.error?.('Synnefo fetch job crashed:', err?.message)
           await repo

@@ -114,12 +114,30 @@ async function go({ pages, script, repo = fakeRepo(), run = baseRun(), now, ...r
   const client = fakeClient(pages, script)
   const customerService = fakeService()
   const recordLog = fakeLog()
-  await runZoneFetch({ run, client, repo, customerService, recordLog, ...(now ? { now } : {}), ...rest })
+  const outcome = await runZoneFetch({ run, client, repo, customerService, recordLog, ...(now ? { now } : {}), ...rest })
   const last = repo.updates.at(-1)?.data
-  return { client, repo, customerService, recordLog, last }
+  return { client, repo, customerService, recordLog, last, outcome }
 }
 
 describe('runZoneFetch', () => {
+  it('imports only Active rows; other statuses go to otherZones; completeness counts all rows', async () => {
+    const rows = [
+      ...makeRows(3, { start: 1, status: 'Active' }),
+      ...makeRows(2, { start: 4, status: 'Deactive' }),
+      ...makeRows(1, { start: 6, status: 'Suspended' }),
+      ...makeRows(1, { start: 7, status: '' }),
+    ]
+    const { customerService, last } = await go({ pages: pagesOf(rows) })
+    expect(last.status).toBe('DONE')
+    expect(customerService.calls[0].rows.map((r) => r.username)).toEqual(['user1', 'user2', 'user3'])
+    const labels = Object.fromEntries(last.report.otherZones.map((o) => [o.zone, o.rows]))
+    expect(labels).toEqual({
+      [`${ZONE} (status Deactive)`]: 2,
+      [`${ZONE} (status Suspended)`]: 1,
+      [`${ZONE} (status blank)`]: 1,
+    })
+  })
+
   it('reads every page, imports, ends DONE', async () => {
     const { client, repo, customerService, last } = await go({ pages: pagesOf(makeRows(60)) })
     expect(client.calls.map((c) => c.page)).toEqual([1, 2, 3])
@@ -148,13 +166,13 @@ describe('runZoneFetch', () => {
     expect(last.report).toEqual({ empty: true })
   })
 
-  it('fails on > 200 pages without reading further', async () => {
-    const pages = [{ total: 5026, from: 1, to: 25, headers: HEADERS, rows: makeRows(25) }]
+  it('fails on > 400 pages without reading further', async () => {
+    const pages = [{ total: 10026, from: 1, to: 25, headers: HEADERS, rows: makeRows(25) }]
     const { client, customerService, recordLog, last } = await go({ pages })
     expect(client.calls).toHaveLength(1)
     expect(customerService.calls).toHaveLength(0)
     expect(last.status).toBe('FAILED')
-    expect(last.error).toBe('Zone too large (5026 customers) — pick a narrower zone')
+    expect(last.error).toBe('Zone too large (10026 rows in Synnefo) — pick a narrower zone')
     expect(last.finishedAt).toBeInstanceOf(Date)
     expect(recordLog.entries).toHaveLength(1)
     expect(recordLog.entries[0].status).toBe('FAILED')
@@ -185,10 +203,11 @@ describe('runZoneFetch', () => {
   })
 
   it('login failure fails the run', async () => {
-    const { client, customerService, last } = await go({
+    const { client, customerService, last, outcome } = await go({
       pages: pagesOf(makeRows(60)),
       script: { 1: [new SynnefoLoginError()] },
     })
+    expect(outcome).toEqual({ loginFailed: true })
     expect(client.calls).toHaveLength(1)
     expect(customerService.calls).toHaveLength(0)
     expect(last.status).toBe('FAILED')

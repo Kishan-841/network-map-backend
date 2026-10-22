@@ -33,6 +33,15 @@ export const customerSyncRepository = {
     }),
 
   /** Server start: nothing is really running, so RUNNING rows are marked FAILED. */
+  /** Queued runs that will not start (e.g. Synnefo login failed). */
+  failQueued: async (message) => {
+    const res = await prisma.customerSyncRun.updateMany({
+      where: { status: 'QUEUED' },
+      data: { status: 'FAILED', error: message, finishedAt: new Date() },
+    })
+    return res.count
+  },
+
   failRunning: async (message) => {
     const res = await prisma.customerSyncRun.updateMany({
       where: { status: 'RUNNING' },
