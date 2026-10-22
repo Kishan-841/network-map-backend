@@ -87,10 +87,10 @@ export function parseGrid(html) {
   }
 
   const summary = /<div\b[^>]*class\s*=\s*["']summary["'][^>]*>([\s\S]*?)<\/div>/i.exec(grid)
-  const nums = summary ? /([\d,]+)\s*-\s*([\d,]+)\s+of\s+([\d,]+)/i.exec(cleanText(summary[1])) : null
+  const nums = summary ? /(\d{1,3}(?:,\d{3})+|\d+)\s*-\s*(\d{1,3}(?:,\d{3})+|\d+)\s+of\s+(\d{1,3}(?:,\d{3})+|\d+)/i.exec(cleanText(summary[1])) : null
   const n = (v) => Number(v.replace(/,/g, ''))
   if (nums) return { total: n(nums[3]), from: n(nums[1]), to: n(nums[2]), headers, rows }
   // Without Synnefo's own "of N" a non-empty grid cannot be trusted.
-  if (rows.length > 0) throw new SynnefoLayoutError()
+  if (!empty) throw new SynnefoLayoutError()
   return { total: 0, from: 0, to: 0, headers, rows }
 }

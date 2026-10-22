@@ -78,11 +78,23 @@ describe('synnefo parseGrid', () => {
   })
   it('throws when a row has a different cell count than the headers', () => {
     const html = fx('grid-page1.html').replace('<td>Test Road</td>', '').replace(/<tr class="green">(<td>[\s\S]*?<\/td>)<td>/, '<tr class="green">$1')
+    expect(html).not.toBe(fx('grid-page1.html'))
     expect(() => parseGrid(html)).toThrow(SynnefoLayoutError)
   })
   it('drops a Password column whatever its case', () => {
     const html = fx('grid-page1.html').replace('>Password<', '> PASSWORD <')
+    expect(html).toContain('> PASSWORD <')
     const g = parseGrid(html)
     expect(Object.keys(g.rows[0]).some((k) => k.toLowerCase().includes('password'))).toBe(false)
+  })
+  it('throws on a zero-row grid without the empty marker or a summary', () => {
+    const html = fx('grid-empty.html').replace(/<tbody>[\s\S]*<\/tbody>/, '<tbody></tbody>')
+    expect(html).toContain('<tbody></tbody>')
+    expect(() => parseGrid(html)).toThrow(SynnefoLayoutError)
+  })
+  it('throws on a malformed summary count', () => {
+    const html = fx('grid-page1.html').replace('of 60 results', 'of , results')
+    expect(html).toContain('of , results')
+    expect(() => parseGrid(html)).toThrow(SynnefoLayoutError)
   })
 })
