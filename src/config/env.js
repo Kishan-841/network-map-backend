@@ -91,6 +91,13 @@ export const env = {
     // Background refresh of stored connection status; OLT_SYNC=off disables it.
     sync: String(process.env.OLT_SYNC ?? '').trim().toLowerCase() !== 'off',
   },
+  // Synnefo billing admin (customer fetch by zone, spec 2026-10-22). All three
+  // unset = feature off; deliberately NOT required.
+  synnefo: {
+    url: (process.env.SYNNEFO_URL ?? '').replace(/\/+$/, ''),
+    username: process.env.SYNNEFO_USERNAME,
+    password: process.env.SYNNEFO_PASSWORD,
+  },
   duplicateRadiusMeters: Number(process.env.DUPLICATE_RADIUS_METERS ?? 100),
   // Comma-separated list of allowed browser origins, or '*' (dev default).
   // In production set this to your frontend URL(s).
