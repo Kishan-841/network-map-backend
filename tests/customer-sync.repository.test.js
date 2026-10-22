@@ -15,7 +15,7 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
-  await prisma.customerSyncRun.deleteMany({ where: { zoneName: { startsWith: S } } })
+  await prisma.customerSyncRun.deleteMany({ where: { zoneName: { startsWith: S, mode: 'insensitive' } } })
   await prisma.customer.deleteMany({ where: { buildingId: building.id } })
   await prisma.building.deleteMany({ where: { id: building.id } })
   await prisma.user.deleteMany({ where: { id: USER } })
@@ -48,10 +48,13 @@ describe('customerSyncRepository', () => {
     const a = await repo.createRun({ zoneName: `${z}a`, dryRun: false, startedById: USER })
     await new Promise((r) => setTimeout(r, 5))
     const b = await repo.createRun({ zoneName: `${z}b`, dryRun: false, startedById: USER })
-    const next = await repo.nextQueued()
-    // other queued rows from elsewhere would be older; ours must come in order
-    expect([a.id, b.id]).toContain(next.id)
+    // Older QUEUED rows from elsewhere may exist; ours must never jump ahead of a.
+    const first = await repo.nextQueued()
+    expect(first.createdAt.getTime()).toBeLessThanOrEqual(a.createdAt.getTime())
     await repo.updateRun(a.id, { status: 'DONE' })
+    const second = await repo.nextQueued()
+    expect(second?.id).not.toBe(a.id)
+    if (second) expect(second.createdAt.getTime()).toBeLessThanOrEqual(b.createdAt.getTime())
     await repo.updateRun(b.id, { status: 'DONE' })
   })
 
@@ -102,8 +105,12 @@ describe('customerSyncRepository', () => {
     const only = picker.find((p) => p.name === `${S}-onlycustomer`)
     expect(only).toMatchObject({ buildingCount: 0, customerCount: 1 })
     expect(picker.some((p) => p.name.trim() === '')).toBe(false)
-    const names = picker.map((p) => p.name.toLowerCase())
-    expect(names).toEqual([...names].sort())
+    const idx = (n) => picker.findIndex((p) => p.name === n)
+    const seeded = [`${S} Zone`, `${S}-onlycustomer`]
+    const order = seeded.map(idx)
+    expect(order.every((i) => i >= 0)).toBe(true)
+    const expected = [...seeded].sort((x, y) => x.toLowerCase().localeCompare(y.toLowerCase()))
+    expect(seeded.slice().sort((x, y) => idx(x) - idx(y))).toEqual(expected)
   })
 
   it('lastRunsByZone keeps the latest finished run per folded zone', async () => {

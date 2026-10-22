@@ -71,7 +71,7 @@ export const customerSyncRepository = {
   lastRunsByZone: async () => {
     const rows = await prisma.customerSyncRun.findMany({
       where: { status: { in: ['DONE', 'FAILED'] } },
-      orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }],
+      orderBy: [{ finishedAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }],
       omit: { report: true },
     })
     const out = new Map()
