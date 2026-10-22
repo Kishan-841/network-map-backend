@@ -1,0 +1,29 @@
+import { Router } from 'express'
+import { requireAuth, requireRole } from '../../middleware/auth.js'
+import { validateBody, validateQuery } from '../../middleware/validate.js'
+import { audit } from '../system-logs/audit.js'
+import { listRunsQuerySchema, startRunsSchema } from './customer-sync.schemas.js'
+import { customerSyncController } from './customer-sync.controller.js'
+
+export const customerSyncRoutes = Router()
+
+// Pulling from the billing admin is ADMIN-only, every route.
+customerSyncRoutes.use(requireAuth, requireRole('ADMIN'))
+
+customerSyncRoutes.get('/zones', customerSyncController.zones)
+
+const auditStart = audit('CustomerSync', 'Start', {
+  describe: (req) => `Fetch customers from Synnefo: ${(req.body?.zoneNames ?? []).join(', ')}`,
+  newValue: (req) => ({ zoneNames: req.body?.zoneNames, dryRun: req.body?.dryRun === true }),
+})
+
+customerSyncRoutes.post(
+  '/runs',
+  // A dry run changes nothing, so it leaves no log entry.
+  (req, res, next) => (req.body?.dryRun === true ? next() : auditStart(req, res, next)),
+  validateBody(startRunsSchema),
+  customerSyncController.start,
+)
+
+customerSyncRoutes.get('/runs', validateQuery(listRunsQuerySchema), customerSyncController.list)
+customerSyncRoutes.get('/runs/:id', customerSyncController.get)

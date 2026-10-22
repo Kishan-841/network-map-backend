@@ -4,6 +4,8 @@ import { prisma } from './lib/prisma.js'
 import { createOltSync } from './lib/olt-sync.js'
 import { getOpticalLookup } from './modules/customers/optical-lookup.js'
 import { customerRepository } from './modules/customers/customer.repository.js'
+import { getSynnefoClient } from './lib/synnefo/client.js'
+import { syncQueue } from './modules/customer-sync/customer-sync.runtime.js'
 
 const server = createApp().listen(env.port, () => {
   console.log(`API listening on port ${env.port} (${env.nodeEnv})`)
@@ -19,11 +21,24 @@ if (optical.enabled && process.env.NODE_ENV !== 'test' && env.olt.sync !== false
   console.log('OLT status refresh: on (30/min)')
 }
 
+// Zone fetch from the billing admin: one run at a time. Runs left RUNNING by a
+// dead process are failed first. Never in createApp(), so tests don't start it.
+let syncStarted = false
+if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test') {
+  syncStarted = true
+  syncQueue
+    .recoverOnBoot()
+    .then(() => syncQueue.kick())
+    .catch((err) => console.error('Synnefo queue recovery failed:', err?.message))
+  console.log('Synnefo customer fetch: on')
+}
+
 // Graceful shutdown: stop accepting connections, then close the DB pool, so
 // container restarts/deploys don't drop in-flight requests or leak connections.
 async function shutdown(signal) {
   console.log(`${signal} received — shutting down`)
   oltSync?.stop()
+  if (syncStarted) syncQueue.stop()
   server.close(async () => {
     await prisma.$disconnect()
     process.exit(0)

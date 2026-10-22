@@ -20,7 +20,7 @@ const buildingService = createBuildingService({
   operatorRepository,
 })
 
-const customerService = createCustomerService({
+export const customerService = createCustomerService({
   customerRepository,
   buildingService,
   getOpticalLookup,
