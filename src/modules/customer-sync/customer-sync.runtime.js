@@ -11,6 +11,12 @@ import { previewStore } from './preview-store.js'
 
 /** Real run id → the preview run id it saves (set by POST /runs/:id/apply). */
 export const applyFrom = new Map()
+/**
+ * Real run id → { previewRunId, entry }: rows claimed from the store when Save
+ * was pressed, so TTL/eviction cannot lose them while the run waits.
+ * Bounded by the queue; the job removes its own entry.
+ */
+export const pendingApply = new Map()
 
 /**
  * Picks the job for a run: a saved preview's rows when the run came from
@@ -22,15 +28,16 @@ export function createRunJob({
   customerService: service,
   recordLog,
   getStore,
-  applyFrom: links,
+  pendingApply: pending,
   runZoneFetch = realRunZoneFetch,
   applyPreview = realApplyPreview,
   now = Date.now,
 }) {
   return async (run, { shouldStop } = {}) => {
-    const previewRunId = links.get(run.id)
-    const previewEntry = previewRunId ? getStore().take(previewRunId) : null
-    if (previewEntry) {
+    const claimed = pending.get(run.id)
+    pending.delete(run.id)
+    if (claimed?.entry) {
+      const { previewRunId, entry: previewEntry } = claimed
       return applyPreview({ run, previewEntry, previewRunId, repo, customerService: service, recordLog, now })
     }
     const client = getClient()
@@ -58,6 +65,6 @@ export const syncQueue = createSyncQueue({
     customerService,
     recordLog: (entry) => systemLogService.recordLog(entry),
     getStore: () => previewStore,
-    applyFrom,
+    pendingApply,
   }),
 })

@@ -23,8 +23,16 @@ let kicks = 0
 const fakeQueue = { kick: () => { kicks++ }, recoverOnBoot: async () => 0, stop() {} }
 const store = createPreviewStore()
 const links = new Map()
+const pending = new Map()
 const make = (enabled) =>
-  createCustomerSyncService({ repo: customerSyncRepository, queue: fakeQueue, enabled, getStore: () => store, applyFrom: links })
+  createCustomerSyncService({
+    repo: customerSyncRepository,
+    queue: fakeQueue,
+    enabled,
+    getStore: () => store,
+    applyFrom: links,
+    pendingApply: pending,
+  })
 
 beforeAll(async () => {
   for (const [k, role] of [['admin', 'ADMIN'], ['surveyor', 'SURVEYOR']]) {
@@ -144,6 +152,9 @@ describe('POST /runs/:id/apply', () => {
     const run = res.body.data.runs[0]
     expect(run).toMatchObject({ zoneName: `${S}-ap`, dryRun: false, status: 'QUEUED', startedById: IDS.admin })
     expect(links.get(run.id)).toBe(p.id)
+    // Rows are claimed now, out of the store's TTL/eviction.
+    expect(pending.get(run.id)?.previewRunId).toBe(p.id)
+    expect(store.has(p.id)).toBe(false)
     expect(kicks).toBe(before + 1)
 
     const again = await apply(p.id)
@@ -151,16 +162,17 @@ describe('POST /runs/:id/apply', () => {
     expect(again.body.data.runs[0].id).toBe(run.id)
     expect(kicks).toBe(before + 1)
 
-    // Still reused once the rows were taken and the run is DONE.
-    store.take(p.id)
+    // Still reused once the run is DONE.
     await prisma.customerSyncRun.update({ where: { id: run.id }, data: { status: 'DONE' } })
     expect((await apply(p.id)).body.data.runs[0].id).toBe(run.id)
 
     await new Promise((r) => setTimeout(r, 100))
-    const log = await prisma.systemLog.findFirst({
+    const logs = await prisma.systemLog.findMany({
       where: { userId: IDS.admin, module: 'CustomerSync', action: 'Start', recordId: run.id },
-      orderBy: { createdAt: 'asc' },
     })
+    // The two reuses (200) are not logged.
+    expect(logs).toHaveLength(1)
+    const log = logs[0]
     expect(log?.newValue).toEqual({ zoneNames: [`${S}-ap`], dryRun: false, fromPreview: p.id })
   })
 

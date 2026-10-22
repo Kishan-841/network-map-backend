@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { applyPreview } from '../src/modules/customer-sync/apply-preview.js'
 import { createRunJob } from '../src/modules/customer-sync/customer-sync.runtime.js'
 import { createPreviewStore } from '../src/modules/customer-sync/preview-store.js'
+import { createCustomerSyncService } from '../src/modules/customer-sync/customer-sync.service.js'
 
 const PREVIEW = { id: 'p1', status: 'DONE', dryRun: true, pagesDone: 3, pagesTotal: 3, rowsRead: 60, rowsTotal: 60 }
 
@@ -68,8 +69,7 @@ describe('applyPreview', () => {
 })
 
 describe('createRunJob', () => {
-  function setup() {
-    const store = createPreviewStore()
+  function setup({ store = createPreviewStore() } = {}) {
     const links = new Map()
     const calls = { fetch: [], apply: [] }
     let clientUsed = 0
@@ -82,7 +82,7 @@ describe('createRunJob', () => {
       customerService: fakeService(),
       recordLog: () => {},
       getStore: () => store,
-      applyFrom: links,
+      pendingApply: links,
       runZoneFetch: async (deps) => {
         calls.fetch.push(deps)
         return {}
@@ -96,24 +96,52 @@ describe('createRunJob', () => {
     return { store, links, calls, job, clientUsed: () => clientUsed }
   }
 
-  it('an apply run with a held preview uses applyPreview and no client', async () => {
+  it('an apply run with claimed rows uses applyPreview and no client, and drops the claim', async () => {
     const s = setup()
-    s.store.put('p1', previewEntry(2))
-    s.links.set('r1', 'p1')
+    s.links.set('r1', { previewRunId: 'p1', entry: previewEntry(2) })
     await s.job(run)
     expect(s.calls.apply).toHaveLength(1)
     expect(s.calls.apply[0].previewRunId).toBe('p1')
     expect(s.calls.fetch).toHaveLength(0)
     expect(s.clientUsed()).toBe(0)
-    expect(s.store.has('p1')).toBe(false)
+    expect(s.links.has('r1')).toBe(false)
   })
 
-  it('falls back to a fresh fetch when the preview is gone', async () => {
+  it('falls back to a fresh fetch when nothing was claimed (e.g. after a restart)', async () => {
     const s = setup()
-    s.links.set('r1', 'p1')
     await s.job(run)
     expect(s.calls.apply).toHaveLength(0)
     expect(s.calls.fetch).toHaveLength(1)
+  })
+
+  it('rows claimed at Save survive TTL expiry and eviction while the run waits', async () => {
+    let t = 0
+    const store = createPreviewStore({ ttlMs: 1000, max: 50, now: () => t })
+    const s = setup({ store })
+    const created = []
+    const svc = createCustomerSyncService({
+      repo: {
+        findRun: async (id) => (id === 'p1' ? { id: 'p1', zoneName: 'Z', status: 'DONE', dryRun: true } : created.find((r) => r.id === id) ?? null),
+        createRun: async (data) => {
+          const r = { id: `r${created.length + 1}`, status: 'QUEUED', ...data }
+          created.push(r)
+          return r
+        },
+      },
+      queue: { kick() {} },
+      enabled: true,
+      getStore: () => store,
+      applyFrom: new Map(),
+      pendingApply: s.links,
+    })
+    store.put('p1', previewEntry(3))
+    const { run: realRun } = await svc.applyPreview('p1', { id: 'admin1' })
+    t += 5000
+    for (let i = 0; i < 50; i++) store.put(`x${i}`, previewEntry(1))
+    await s.job(realRun)
+    expect(s.calls.apply).toHaveLength(1)
+    expect(s.calls.apply[0].previewEntry.rows).toHaveLength(3)
+    expect(s.calls.fetch).toHaveLength(0)
   })
 
   it('a fetch stores the preview rows under its run id; shouldStop is passed through', async () => {
@@ -133,7 +161,7 @@ describe('createRunJob', () => {
       customerService: fakeService(),
       recordLog: () => {},
       getStore: () => createPreviewStore(),
-      applyFrom: new Map(),
+      pendingApply: new Map(),
       runZoneFetch: async () => ({ loginFailed: true }),
     })
     expect(await job(run)).toEqual({ loginFailed: true })

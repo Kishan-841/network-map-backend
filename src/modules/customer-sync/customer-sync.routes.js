@@ -1,7 +1,8 @@
 import { Router } from 'express'
 import { requireAuth, requireRole } from '../../middleware/auth.js'
 import { validateBody, validateQuery } from '../../middleware/validate.js'
-import { audit } from '../system-logs/audit.js'
+import { audit, createAudit } from '../system-logs/audit.js'
+import { systemLogService } from '../system-logs/system-log.service.js'
 import { listRunsQuerySchema, startRunsSchema } from './customer-sync.schemas.js'
 import { customerSyncController } from './customer-sync.controller.js'
 
@@ -25,10 +26,13 @@ customerSyncRoutes.post(
   customerSyncController.start,
 )
 
+// A 200 reuses an existing save, so only new runs (202) and failures are logged.
+const auditApply = createAudit((entry) => (entry.statusCode === 200 ? undefined : systemLogService.recordLog(entry)))
+
 // Saves a preview's rows without reading Synnefo again.
 customerSyncRoutes.post(
   '/runs/:id/apply',
-  audit('CustomerSync', 'Start', {
+  auditApply('CustomerSync', 'Start', {
     describe: (req, _old, body) => `Save Synnefo preview: ${body?.data?.runs?.[0]?.zoneName ?? req.params.id}`,
     recordId: (req, body) => body?.data?.runs?.[0]?.id ?? req.params.id,
     newValue: (req, body) => ({

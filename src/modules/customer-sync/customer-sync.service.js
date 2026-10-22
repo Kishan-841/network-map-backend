@@ -2,7 +2,7 @@ import { ApiError } from '../../lib/api-error.js'
 import { foldBuildingName } from '../../lib/customers.js'
 import { getSynnefoClient } from '../../lib/synnefo/client.js'
 import { customerSyncRepository } from './customer-sync.repository.js'
-import { applyFrom as runtimeApplyFrom, syncQueue } from './customer-sync.runtime.js'
+import { applyFrom as runtimeApplyFrom, pendingApply as runtimePending, syncQueue } from './customer-sync.runtime.js'
 import { previewStore } from './preview-store.js'
 
 export function createCustomerSyncService({
@@ -11,6 +11,7 @@ export function createCustomerSyncService({
   enabled,
   getStore = () => previewStore,
   applyFrom = runtimeApplyFrom,
+  pendingApply = runtimePending,
 }) {
   const ensureEnabled = () => {
     if (!enabled) throw new ApiError(503, 'SYNNEFO_DISABLED', 'Synnefo is not configured')
@@ -71,6 +72,7 @@ export function createCustomerSyncService({
      * Returns { run, created }: an existing apply run for this preview is reused.
      */
     async applyPreview(previewRunId, actor) {
+      ensureEnabled()
       const work = chain.then(async () => {
         const preview = await repo.findRun(previewRunId)
         if (!preview) throw ApiError.notFound('Sync run not found')
@@ -88,6 +90,8 @@ export function createCustomerSyncService({
         }
         const run = await repo.createRun({ zoneName: preview.zoneName, dryRun: false, startedById: actor?.id })
         applyFrom.set(run.id, previewRunId)
+        // Claim the rows now: waiting in the queue must not let them expire.
+        pendingApply.set(run.id, { previewRunId, entry: getStore().take(previewRunId) })
         return { run, created: true }
       })
       chain = work.catch(() => {})

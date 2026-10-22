@@ -22,19 +22,15 @@ export function createPreviewStore({ ttlMs = 30 * 60 * 1000, max = 50, now = Dat
     },
     /** One-shot: the entry is removed; null when missing or expired. */
     take(previewRunId) {
+      sweep()
       const held = entries.get(previewRunId)
       if (!held) return null
       entries.delete(previewRunId)
-      return expired(held) ? null : held.entry
+      return held.entry
     },
     has(previewRunId) {
-      const held = entries.get(previewRunId)
-      if (!held) return false
-      if (expired(held)) {
-        entries.delete(previewRunId)
-        return false
-      }
-      return true
+      sweep()
+      return entries.has(previewRunId)
     },
     sweep,
   }
