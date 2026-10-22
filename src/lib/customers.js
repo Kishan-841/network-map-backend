@@ -49,6 +49,22 @@ export function foldBuildingName(value) {
 }
 
 /**
+ * Choose among a name's candidate buildings by the Synnefo zone. Tier 1: the
+ * building's zone IS the zone; tier 2 (only when tier 1 is empty): its zone
+ * STARTS WITH it ("MORYA INTERNET" → "MORYA INTERNET FTTH"). Returns the single
+ * survivor of the best tier, else `null` — never guesses between several.
+ * Candidates are lookup rows (`zone: { name } | null`).
+ */
+export function pickBuildingByZone(matches, zoneName) {
+  const zone = foldBuildingName(zoneName)
+  if (!zone) return null
+  const folded = (matches ?? []).map((m) => [m, foldBuildingName(m.zone?.name)])
+  let tier = folded.filter(([, z]) => z === zone)
+  if (tier.length === 0) tier = folded.filter(([, z]) => z.startsWith(zone))
+  return tier.length === 1 ? tier[0][0] : null
+}
+
+/**
  * Resolve requested building names against registry rows (any shape, as long
  * as it has `buildingName`). Exact trimmed/case-insensitive wins; otherwise a
  * punctuation-insensitive fold decides. Never guesses between duplicates: an

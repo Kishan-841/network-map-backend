@@ -9,6 +9,7 @@ import {
   matchWing,
   customerIdentity,
   mergeCustomerUpdate,
+  pickBuildingByZone,
 } from '../src/lib/customers.js'
 
 describe('customer mobile normalisation', () => {
@@ -154,5 +155,25 @@ describe('merge for update', () => {
   })
   it('a filled cell overwrites', () => {
     expect(mergeCustomerUpdate(existing, { ponNumber: '6', name: 'A' })).toEqual({ data: { ponNumber: '6' }, changed: true })
+  })
+})
+
+describe('pickBuildingByZone', () => {
+  const b = (id, zone) => ({ id, buildingName: 'Sky Tower', zone: zone ? { name: zone } : null })
+  it('exact zone wins over a prefix match', () => {
+    const m = [b('1', 'MORYA INTERNET FTTH'), b('2', 'MORYA INTERNET')]
+    expect(pickBuildingByZone(m, 'MORYA INTERNET').id).toBe('2')
+  })
+  it('uses the prefix only when no exact zone exists', () => {
+    const m = [b('1', 'MORYA INTERNET FTTH'), b('2', 'OTHER')]
+    expect(pickBuildingByZone(m, 'MORYA INTERNET').id).toBe('1')
+  })
+  it('two survivors answer null', () => {
+    const m = [b('1', 'MORYA INTERNET FTTH'), b('2', 'MORYA INTERNET WEST')]
+    expect(pickBuildingByZone(m, 'MORYA INTERNET')).toBe(null)
+  })
+  it('null for no zone name or no match', () => {
+    expect(pickBuildingByZone([b('1', 'A')], '')).toBe(null)
+    expect(pickBuildingByZone([b('1', null)], 'A')).toBe(null)
   })
 })
