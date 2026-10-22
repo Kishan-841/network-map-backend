@@ -1,0 +1,232 @@
+import { matchBuildingNames } from '../../lib/customers.js'
+import { resolveBuildings, sameZone, toImportFields } from '../../lib/synnefo/map-rows.js'
+import { SynnefoLayoutError, SynnefoLoginError, SynnefoRequestError } from '../../lib/synnefo/errors.js'
+import { importRowSchema } from '../customers/customer.schemas.js'
+
+const PAGE_SIZE = 25
+const IMPORT_CHUNK = 1000
+const REPORT_CAP = 500
+
+/** A planned stop: its message is fixed text, safe to store and log. */
+class StopRun extends Error {}
+
+const capped = (report, key, list) => {
+  report[key] = list.slice(0, REPORT_CAP)
+  report[`${key}Total`] = list.length
+}
+
+const isActive = (status) => String(status ?? '').trim().toLowerCase() === 'active'
+
+/**
+ * Reads one zone's Active customers from Synnefo page by page, checks the read
+ * is complete, resolves buildings and upserts through the customer import
+ * rules. Owns the run row's lifecycle: RUNNING → DONE or FAILED, always with
+ * `finishedAt`. Nothing is written unless every page was read and the row
+ * count matches Synnefo's latest total. Never throws.
+ *
+ * Request spacing is the client's job; this function never sleeps.
+ *
+ * @param {{
+ *   run: { id: string, zoneName: string, dryRun: boolean, startedById: string | null },
+ *   client: { fetchZonePage: (args: { zoneName: string, page: number }) => Promise<{ total: number, rows: object[] }> },
+ *   repo: { updateRun: Function, listUsernames: Function, listActiveInZone: Function, listBuildingsForLookup: Function },
+ *   customerService: { importCustomers: Function },
+ *   recordLog: (entry: object) => unknown,
+ *   now?: () => number, timeLimitMs?: number, maxPages?: number, maxConsecutiveErrors?: number,
+ * }} deps
+ * @returns {Promise<void>}
+ */
+export async function runZoneFetch({
+  run,
+  client,
+  repo,
+  customerService,
+  recordLog,
+  now = Date.now,
+  timeLimitMs = 900_000,
+  maxPages = 200,
+  maxConsecutiveErrors = 3,
+}) {
+  const zoneName = run.zoneName
+  const dryRun = Boolean(run.dryRun)
+  const startedAt = now()
+
+  // Fire-and-forget, like systemLogService.recordLog itself; dry runs log nothing.
+  const log = (entry) => {
+    if (dryRun) return
+    try {
+      Promise.resolve(recordLog({ userId: run.startedById ?? null, module: 'CustomerSync', ...entry })).catch(() => {})
+    } catch {
+      // logging must never end the run
+    }
+  }
+
+  /** One page, retrying request errors until `maxConsecutiveErrors` in a row. */
+  let consecutiveErrors = 0
+  async function fetchPage(page) {
+    for (;;) {
+      if (now() - startedAt > timeLimitMs) throw new StopRun('Took too long — stopped after 15 minutes')
+      try {
+        const out = await client.fetchZonePage({ zoneName, page })
+        consecutiveErrors = 0
+        return out
+      } catch (err) {
+        if (err instanceof SynnefoLoginError) throw new StopRun('Synnefo login failed')
+        if (err instanceof SynnefoLayoutError) throw new StopRun('Synnefo page layout changed')
+        if (!(err instanceof SynnefoRequestError)) throw err
+        consecutiveErrors += 1
+        if (consecutiveErrors >= maxConsecutiveErrors) throw new StopRun('Synnefo did not respond')
+      }
+    }
+  }
+
+  try {
+    await repo.updateRun(run.id, { status: 'RUNNING', startedAt: new Date(startedAt) })
+
+    // ── Read every page ──
+    const first = await fetchPage(1)
+    const pagesTotal = Math.ceil(first.total / PAGE_SIZE)
+    let latestTotal = first.total
+    const gridRows = [...first.rows]
+    const progress = (pagesDone) =>
+      repo.updateRun(run.id, { pagesDone, pagesTotal, rowsTotal: latestTotal, rowsRead: gridRows.length })
+    await progress(1)
+
+    if (first.total === 0) {
+      await repo.updateRun(run.id, {
+        status: 'DONE',
+        finishedAt: new Date(now()),
+        createdCount: 0,
+        updatedCount: 0,
+        unchangedCount: 0,
+        skippedCount: 0,
+        report: { empty: true },
+      })
+      log({ action: 'Finish', description: `Synnefo fetch ${zoneName}: no customers found`, newValue: { zoneName, counts: { created: 0, updated: 0, unchanged: 0, skipped: 0 } }, status: 'SUCCESS' })
+      return
+    }
+    if (pagesTotal > maxPages) {
+      throw new StopRun(`Zone too large (${first.total} customers) — pick a narrower zone`)
+    }
+    // Never ask for a page past pagesTotal (from page 1), even if the total grows.
+    for (let page = 2; page <= pagesTotal; page++) {
+      const out = await fetchPage(page)
+      latestTotal = out.total
+      gridRows.push(...out.rows)
+      await progress(page)
+    }
+    if (gridRows.length !== latestTotal) throw new StopRun('Synnefo changed during the read — fetch again')
+
+    // ── Keep this zone's Active rows; the rest are counted, not written ──
+    const kept = []
+    const otherZones = new Map()
+    gridRows.forEach((gridRow, index) => {
+      const zone = String(gridRow['Zone Name'] ?? '').trim()
+      const inZone = sameZone(zone, zoneName)
+      if (inZone && isActive(gridRow.Status)) {
+        kept.push(toImportFields(gridRow, index))
+        return
+      }
+      const status = String(gridRow.Status ?? '').trim()
+      const label = inZone ? `${zone} (status ${status || 'blank'})` : zone
+      otherZones.set(label, (otherZones.get(label) ?? 0) + 1)
+    })
+
+    // ── Buildings: stored username wins, else match the building name ──
+    const usernames = [...new Set(kept.map((r) => r.username).filter(Boolean))]
+    const stored = usernames.length ? await repo.listUsernames(usernames) : []
+    const storedByUsername = new Map(stored.map((s) => [s.username, s]))
+    const names = [
+      ...new Set(kept.filter((r) => !(r.username && storedByUsername.has(r.username))).map((r) => r.buildingName).filter(Boolean)),
+    ]
+    const lookup = names.length ? matchBuildingNames(names, await repo.listBuildingsForLookup()) : {}
+    const { ready, unresolved, moveFlags } = resolveBuildings({ rows: kept, storedByUsername, lookup, zoneName })
+
+    // ── Same row checks as the HTTP import; a bad row is a skip, not a failed write ──
+    const valid = []
+    const schemaSkipped = []
+    for (const { buildingName: _buildingName, ...fields } of ready) {
+      const parsed = importRowSchema.safeParse(fields)
+      if (parsed.success) valid.push(parsed.data)
+      else {
+        schemaSkipped.push({
+          row: fields.row,
+          name: fields.name || fields.username || `row ${fields.row}`,
+          reason: parsed.error.issues[0]?.message ?? 'Invalid row',
+        })
+      }
+    }
+
+    // ── Write (or preview) in route-sized chunks ──
+    let createdCount = 0
+    let updatedCount = 0
+    let unchangedCount = 0
+    const skipped = [...schemaSkipped]
+    const flagged = []
+    for (let i = 0; i < valid.length; i += IMPORT_CHUNK) {
+      const res = await customerService.importCustomers(valid.slice(i, i + IMPORT_CHUNK), { id: run.startedById }, { dryRun })
+      createdCount += res.createdCount
+      updatedCount += res.updatedCount
+      unchangedCount += res.unchangedCount
+      skipped.push(...res.skipped)
+      flagged.push(...res.flagged)
+    }
+    flagged.push(...moveFlags)
+
+    // ── Stored Active customers in this zone that Synnefo no longer lists ──
+    const fetched = new Set(usernames)
+    const noLongerActive = (await repo.listActiveInZone(zoneName))
+      .filter((c) => !c.username || !fetched.has(c.username))
+      .map((c) => ({ id: c.id, name: c.name, mobile: c.mobile, buildingName: c.building?.buildingName ?? null }))
+
+    // skippedCount = schema-invalid skips + importCustomers skips + rows whose
+    // building could not be resolved. The unresolved rows are listed by
+    // building under `unresolvedBuildings`, not in `skipped`, but they are
+    // still counted here — they were read and not written.
+    const unresolvedRows = unresolved.reduce((sum, g) => sum + g.rows, 0)
+    const skippedCount = skipped.length + unresolvedRows
+
+    const report = {}
+    capped(report, 'skipped', skipped)
+    capped(report, 'flagged', flagged)
+    capped(report, 'unresolvedBuildings', unresolved)
+    capped(report, 'otherZones', [...otherZones].map(([zone, rows]) => ({ zone, rows })))
+    capped(report, 'noLongerActive', noLongerActive)
+
+    await repo.updateRun(run.id, {
+      status: 'DONE',
+      finishedAt: new Date(now()),
+      createdCount,
+      updatedCount,
+      unchangedCount,
+      skippedCount,
+      report,
+    })
+    // Counts only: no names, mobiles or usernames in the system log.
+    log({
+      action: 'Finish',
+      description: `Synnefo fetch ${zoneName}: ${createdCount} created, ${updatedCount} updated, ${unchangedCount} unchanged, ${skippedCount} skipped`,
+      newValue: { zoneName, counts: { created: createdCount, updated: updatedCount, unchanged: unchangedCount, skipped: skippedCount } },
+      status: 'SUCCESS',
+    })
+  } catch (err) {
+    const message = err instanceof StopRun ? err.message : 'Unexpected error'
+    if (!(err instanceof StopRun)) {
+      // The error's own message could quote row data; keep only its name and stack frames.
+      const frames = String(err?.stack ?? '').split('\n').slice(1).join('\n')
+      console.error(`Synnefo fetch ${zoneName}: unexpected ${err?.name ?? 'error'}\n${frames}`)
+    }
+    try {
+      await repo.updateRun(run.id, { status: 'FAILED', error: message, finishedAt: new Date(now()) })
+    } catch (writeErr) {
+      console.error(`Synnefo fetch ${zoneName}: could not mark the run FAILED:`, writeErr?.name)
+    }
+    log({
+      action: 'Finish',
+      description: `Synnefo fetch ${zoneName} failed: ${message}`,
+      newValue: { zoneName },
+      status: 'FAILED',
+      errorMessage: message,
+    })
+  }
+}

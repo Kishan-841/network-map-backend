@@ -135,7 +135,7 @@ const { wingId: _wingId, ...importFields } = customerFields
  * the email is plain text so a bad one on an update can be flagged and
  * dropped instead of failing the whole file.
  */
-const importRowSchema = z.object({
+export const importRowSchema = z.object({
   row: z.number().int().min(1).max(100_000),
   sheet: nullableText(60),
   buildingId: z.string().min(1).max(100),

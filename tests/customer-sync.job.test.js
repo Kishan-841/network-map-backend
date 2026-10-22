@@ -1,0 +1,313 @@
+import { describe, it, expect } from 'vitest'
+import { runZoneFetch } from '../src/modules/customer-sync/run-zone-fetch.js'
+import { SynnefoLoginError, SynnefoRequestError } from '../src/lib/synnefo/errors.js'
+
+const ZONE = 'MORYA INTERNET'
+const HEADERS = ['Sr.no', 'Username', 'Name', 'Mobile No', 'Zone Name', 'Building Name', 'Status']
+
+/** Synthetic grid rows; numbers keep names and mobiles unique per fixture. */
+function makeRows(count, { start = 1, zone = ZONE, building = 'Sky Tower', status = 'Active' } = {}) {
+  return Array.from({ length: count }, (_, i) => {
+    const n = start + i
+    return {
+      'Sr.no': String(n),
+      Username: `user${n}`,
+      Name: `Fixture Person ${n}`,
+      'Mobile No': `98${String(70000000 + n)}`,
+      'Zone Name': zone,
+      'Building Name': building,
+      Status: status,
+      'Installation Address': `Flat ${n}`,
+    }
+  })
+}
+
+/** All rows split into pages of 25. `totals` overrides the summary per page. */
+function pagesOf(rows, totals = {}) {
+  const pages = []
+  for (let i = 0; i < rows.length; i += 25) pages.push(rows.slice(i, i + 25))
+  return pages.map((pageRows, i) => ({
+    total: totals[i + 1] ?? rows.length,
+    from: i * 25 + 1,
+    to: i * 25 + pageRows.length,
+    headers: HEADERS,
+    rows: pageRows,
+  }))
+}
+
+/**
+ * Fake client. `script` maps a page number to a list of outcomes used in order
+ * (an Error is thrown); otherwise the page from `pages` is returned.
+ */
+function fakeClient(pages, script = {}) {
+  const calls = []
+  return {
+    enabled: true,
+    calls,
+    reset() {},
+    async fetchZonePage({ zoneName, page }) {
+      calls.push({ zoneName, page })
+      const queue = script[page]
+      if (queue && queue.length) {
+        const next = queue.shift()
+        if (next instanceof Error) throw next
+        return next
+      }
+      const out = pages[page - 1]
+      if (!out) throw new Error(`no page ${page}`)
+      return out
+    },
+  }
+}
+
+function fakeRepo({ active = [], stored = [], buildings = [{ id: 'b1', buildingName: 'Sky Tower', zone: { name: ZONE } }] } = {}) {
+  const updates = []
+  return {
+    updates,
+    async updateRun(id, data) {
+      updates.push({ id, data })
+      return { id, ...data }
+    },
+    async listUsernames(usernames) {
+      return stored.filter((s) => usernames.includes(s.username))
+    },
+    async listActiveInZone() {
+      return active
+    },
+    async listBuildingsForLookup() {
+      return buildings
+    },
+  }
+}
+
+function fakeService() {
+  const calls = []
+  return {
+    calls,
+    async importCustomers(rows, actor, opts) {
+      calls.push({ rows, actor, opts })
+      return {
+        createdCount: rows.length,
+        updatedCount: 0,
+        unchangedCount: 0,
+        rows: [],
+        skipped: [],
+        flagged: [],
+        notInSheet: [{ id: 'ignored' }],
+      }
+    },
+  }
+}
+
+function fakeLog() {
+  const entries = []
+  const fn = (entry) => {
+    entries.push(entry)
+  }
+  fn.entries = entries
+  return fn
+}
+
+const baseRun = (over = {}) => ({ id: 'run1', zoneName: ZONE, dryRun: false, startedById: 'admin1', ...over })
+
+async function go({ pages, script, repo = fakeRepo(), run = baseRun(), now, ...rest }) {
+  const client = fakeClient(pages, script)
+  const customerService = fakeService()
+  const recordLog = fakeLog()
+  await runZoneFetch({ run, client, repo, customerService, recordLog, ...(now ? { now } : {}), ...rest })
+  const last = repo.updates.at(-1)?.data
+  return { client, repo, customerService, recordLog, last }
+}
+
+describe('runZoneFetch', () => {
+  it('reads every page, imports, ends DONE', async () => {
+    const { client, repo, customerService, last } = await go({ pages: pagesOf(makeRows(60)) })
+    expect(client.calls.map((c) => c.page)).toEqual([1, 2, 3])
+    expect(repo.updates[0].data.status).toBe('RUNNING')
+    expect(repo.updates[0].data.startedAt).toBeInstanceOf(Date)
+    expect(customerService.calls).toHaveLength(1)
+    expect(customerService.calls[0].rows).toHaveLength(60)
+    expect(customerService.calls[0].actor).toEqual({ id: 'admin1' })
+    expect(customerService.calls[0].opts).toEqual({ dryRun: false })
+    expect(customerService.calls[0].rows[0]).not.toHaveProperty('buildingName')
+    expect(customerService.calls[0].rows[0].buildingId).toBe('b1')
+    expect(last.status).toBe('DONE')
+    expect(last.finishedAt).toBeInstanceOf(Date)
+    expect(last.createdCount).toBe(60)
+    expect(last.skippedCount).toBe(0)
+    const progress = repo.updates.filter((u) => 'pagesDone' in u.data).at(-1).data
+    expect(progress).toMatchObject({ pagesDone: 3, pagesTotal: 3, rowsTotal: 60, rowsRead: 60 })
+  })
+
+  it('a zero-result zone is DONE with an empty report', async () => {
+    const pages = [{ total: 0, from: 0, to: 0, headers: HEADERS, rows: [] }]
+    const { client, customerService, last } = await go({ pages })
+    expect(client.calls).toHaveLength(1)
+    expect(customerService.calls).toHaveLength(0)
+    expect(last).toMatchObject({ status: 'DONE', createdCount: 0, updatedCount: 0, unchangedCount: 0, skippedCount: 0 })
+    expect(last.report).toEqual({ empty: true })
+  })
+
+  it('fails on > 200 pages without reading further', async () => {
+    const pages = [{ total: 5026, from: 1, to: 25, headers: HEADERS, rows: makeRows(25) }]
+    const { client, customerService, recordLog, last } = await go({ pages })
+    expect(client.calls).toHaveLength(1)
+    expect(customerService.calls).toHaveLength(0)
+    expect(last.status).toBe('FAILED')
+    expect(last.error).toBe('Zone too large (5026 customers) — pick a narrower zone')
+    expect(last.finishedAt).toBeInstanceOf(Date)
+    expect(recordLog.entries).toHaveLength(1)
+    expect(recordLog.entries[0].status).toBe('FAILED')
+  })
+
+  it('3 consecutive request errors fail the run and write nothing', async () => {
+    const err = () => new SynnefoRequestError()
+    const { client, customerService, last } = await go({
+      pages: pagesOf(makeRows(60)),
+      script: { 2: [err(), err(), err()] },
+    })
+    expect(client.calls.map((c) => c.page)).toEqual([1, 2, 2, 2])
+    expect(customerService.calls).toHaveLength(0)
+    expect(last.status).toBe('FAILED')
+    expect(last.error).toBe('Synnefo did not respond')
+  })
+
+  it('one request error then success continues', async () => {
+    const pages = pagesOf(makeRows(60))
+    const { client, customerService, last } = await go({
+      pages,
+      script: { 2: [new SynnefoRequestError(), pages[1]], 3: [new SynnefoRequestError(), new SynnefoRequestError(), pages[2]] },
+    })
+    // The counter resets after page 2 succeeds, so two more errors on page 3 are fine.
+    expect(client.calls.map((c) => c.page)).toEqual([1, 2, 2, 3, 3, 3])
+    expect(customerService.calls).toHaveLength(1)
+    expect(last.status).toBe('DONE')
+  })
+
+  it('login failure fails the run', async () => {
+    const { client, customerService, last } = await go({
+      pages: pagesOf(makeRows(60)),
+      script: { 1: [new SynnefoLoginError()] },
+    })
+    expect(client.calls).toHaveLength(1)
+    expect(customerService.calls).toHaveLength(0)
+    expect(last.status).toBe('FAILED')
+    expect(last.error).toBe('Synnefo login failed')
+  })
+
+  it('count drift fails the run and writes nothing', async () => {
+    const { client, customerService, last } = await go({ pages: pagesOf(makeRows(60), { 3: 61 }) })
+    expect(client.calls).toHaveLength(3)
+    expect(customerService.calls).toHaveLength(0)
+    expect(last.status).toBe('FAILED')
+    expect(last.error).toBe('Synnefo changed during the read — fetch again')
+  })
+
+  it('time limit fails the run', async () => {
+    let t = 1_000_000
+    let fetches = 0
+    const pages = pagesOf(makeRows(60))
+    const client = fakeClient(pages)
+    const inner = client.fetchZonePage
+    client.fetchZonePage = async (args) => {
+      fetches += 1
+      if (fetches === 2) t += 16 * 60 * 1000
+      return inner(args)
+    }
+    const repo = fakeRepo()
+    const customerService = fakeService()
+    const recordLog = fakeLog()
+    await runZoneFetch({ run: baseRun(), client, repo, customerService, recordLog, now: () => t })
+    const last = repo.updates.at(-1).data
+    expect(fetches).toBe(2)
+    expect(customerService.calls).toHaveLength(0)
+    expect(last.status).toBe('FAILED')
+    expect(last.error).toBe('Took too long — stopped after 15 minutes')
+  })
+
+  it('excludes other zones but counts them as read', async () => {
+    const rows = [...makeRows(35), ...makeRows(25, { start: 36, zone: 'MORYA INTERNET FTTH' })]
+    const { customerService, last } = await go({ pages: pagesOf(rows) })
+    expect(last.status).toBe('DONE')
+    expect(customerService.calls[0].rows).toHaveLength(35)
+    expect(last.report.otherZones).toEqual([{ zone: 'MORYA INTERNET FTTH', rows: 25 }])
+    expect(last.report.otherZonesTotal).toBe(1)
+  })
+
+  it('schema-invalid row is skipped, others written', async () => {
+    const rows = makeRows(30)
+    rows[4]['Installation Address'] = 'x'.repeat(600)
+    const { customerService, last } = await go({ pages: pagesOf(rows) })
+    expect(customerService.calls[0].rows).toHaveLength(29)
+    expect(last.report.skipped).toHaveLength(1)
+    expect(last.report.skipped[0]).toMatchObject({ row: 5, name: 'Fixture Person 5' })
+    expect(typeof last.report.skipped[0].reason).toBe('string')
+    expect(last.report.skippedTotal).toBe(1)
+    expect(last.skippedCount).toBe(1)
+  })
+
+  it('unresolved buildings are reported and counted as skipped', async () => {
+    const rows = [...makeRows(20), ...makeRows(5, { start: 21, building: 'Nowhere Heights' })]
+    const { customerService, last } = await go({ pages: pagesOf(rows) })
+    expect(customerService.calls[0].rows).toHaveLength(20)
+    expect(last.report.unresolvedBuildings).toEqual([{ name: 'Nowhere Heights', rows: 5, reason: 'Building not found' }])
+    expect(last.skippedCount).toBe(5)
+  })
+
+  it('noLongerActive lists stored Active customers not fetched', async () => {
+    const repo = fakeRepo({
+      active: [
+        { id: 'c1', name: 'Still Here', mobile: '9870000001', username: 'user1', building: { buildingName: 'Sky Tower' } },
+        { id: 'c2', name: 'Gone Person', mobile: '9811111111', username: 'olduser', building: { buildingName: 'Sky Tower' } },
+      ],
+    })
+    const { last } = await go({ pages: pagesOf(makeRows(10)), repo })
+    expect(last.report.noLongerActive).toEqual([
+      { id: 'c2', name: 'Gone Person', mobile: '9811111111', buildingName: 'Sky Tower' },
+    ])
+    expect(last.report.noLongerActiveTotal).toBe(1)
+  })
+
+  it('dryRun passes dryRun:true and logs nothing', async () => {
+    const { customerService, recordLog, last } = await go({ pages: pagesOf(makeRows(10)), run: baseRun({ dryRun: true }) })
+    expect(customerService.calls[0].opts).toEqual({ dryRun: true })
+    expect(recordLog.entries).toHaveLength(0)
+    expect(last.status).toBe('DONE')
+  })
+
+  it('log entry has counts only', async () => {
+    const { recordLog } = await go({ pages: pagesOf(makeRows(10)) })
+    expect(recordLog.entries).toHaveLength(1)
+    const entry = recordLog.entries[0]
+    expect(entry).toMatchObject({ userId: 'admin1', module: 'CustomerSync', action: 'Finish', status: 'SUCCESS' })
+    expect(entry.description).toBe(`Synnefo fetch ${ZONE}: 10 created, 0 updated, 0 unchanged, 0 skipped`)
+    const text = JSON.stringify(entry)
+    expect(text).not.toMatch(/Fixture Person/)
+    expect(text).not.toMatch(/9870000/)
+    expect(text).not.toMatch(/user\d/)
+  })
+
+  it('caps report lists at 500 with a total beside them', async () => {
+    const rows = makeRows(600)
+    const repo = fakeRepo({
+      active: Array.from({ length: 520 }, (_, i) => ({
+        id: `g${i}`, name: `Gone ${i}`, mobile: '9800000000', username: `gone${i}`, building: null,
+      })),
+    })
+    const { last } = await go({ pages: pagesOf(rows), repo })
+    expect(last.report.noLongerActive).toHaveLength(500)
+    expect(last.report.noLongerActiveTotal).toBe(520)
+    expect(last.report.noLongerActive[0].buildingName).toBeNull()
+  })
+
+  it('an unexpected throw ends the run FAILED', async () => {
+    const repo = fakeRepo()
+    repo.listBuildingsForLookup = async () => {
+      throw new TypeError('boom with Fixture Person 1')
+    }
+    const { last, recordLog } = await go({ pages: pagesOf(makeRows(10)), repo })
+    expect(last.status).toBe('FAILED')
+    expect(last.error).toBe('Unexpected error')
+    expect(JSON.stringify(recordLog.entries)).not.toMatch(/Fixture Person/)
+  })
+})
