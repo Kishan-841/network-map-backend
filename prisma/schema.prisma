@@ -101,6 +101,7 @@ enum ContactDesignation {
 }
 
 model User {
+  customerSyncRuns CustomerSyncRun[] @relation("CustomerSyncRunStartedBy")
   visitTasks        VisitTask[]  @relation("VisitTaskAssignee")
   visitTasksCreated VisitTask[]  @relation("VisitTaskCreatedBy")
   taskUploads       TaskUpload[] @relation("TaskUploadBy")
@@ -1481,4 +1482,30 @@ model TaskUpload {
   fileName      String?
   createdAt     DateTime    @default(now())
   tasks         VisitTask[]
+}
+
+/// One background fetch of a zone's customers from the billing admin (Synnefo).
+model CustomerSyncRun {
+  id             String    @id @default(cuid())
+  zoneName       String
+  dryRun         Boolean   @default(false)
+  /// QUEUED | RUNNING | DONE | FAILED
+  status         String
+  pagesDone      Int       @default(0)
+  pagesTotal     Int?
+  rowsTotal      Int?
+  rowsRead       Int       @default(0)
+  createdCount   Int?
+  updatedCount   Int?
+  unchangedCount Int?
+  skippedCount   Int?
+  report         Json?
+  error          String?
+  startedById    String?
+  startedBy      User?     @relation("CustomerSyncRunStartedBy", fields: [startedById], references: [id], onDelete: SetNull)
+  createdAt      DateTime  @default(now())
+  startedAt      DateTime?
+  finishedAt     DateTime?
+
+  @@index([zoneName, createdAt])
 }
