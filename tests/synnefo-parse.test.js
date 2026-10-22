@@ -68,4 +68,21 @@ describe('synnefo parseGrid', () => {
     expect(() => parseGrid(fx('grid-other-layout.html'))).toThrow('Synnefo page layout changed')
     expect(REQUIRED_HEADERS).toContain('Mobile No')
   })
+  it('throws on a non-empty grid without a summary', () => {
+    const html = fx('grid-page1.html').replace(/<div class="summary">[^<]*<\/div>/, '')
+    expect(() => parseGrid(html)).toThrow(SynnefoLayoutError)
+  })
+  it('strips thousands separators in the summary', () => {
+    const html = fx('grid-page1.html').replace('of 60 results', 'of 1,234 results')
+    expect(parseGrid(html).total).toBe(1234)
+  })
+  it('throws when a row has a different cell count than the headers', () => {
+    const html = fx('grid-page1.html').replace('<td>Test Road</td>', '').replace(/<tr class="green">(<td>[\s\S]*?<\/td>)<td>/, '<tr class="green">$1')
+    expect(() => parseGrid(html)).toThrow(SynnefoLayoutError)
+  })
+  it('drops a Password column whatever its case', () => {
+    const html = fx('grid-page1.html').replace('>Password<', '> PASSWORD <')
+    const g = parseGrid(html)
+    expect(Object.keys(g.rows[0]).some((k) => k.toLowerCase().includes('password'))).toBe(false)
+  })
 })

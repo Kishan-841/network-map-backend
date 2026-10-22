@@ -77,16 +77,20 @@ export function parseGrid(html) {
   if (!empty) {
     for (const tr of tbody.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
       const cells = [...tr[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((m) => cleanText(m[1]))
+      if (cells.length !== headers.length) throw new SynnefoLayoutError()
       const row = {}
       headers.forEach((h, i) => {
-        if (h && h !== 'Password') row[h] = cells[i] ?? ''
+        if (h && h.toLowerCase() !== 'password') row[h] = cells[i]
       })
       rows.push(row)
     }
   }
 
   const summary = /<div\b[^>]*class\s*=\s*["']summary["'][^>]*>([\s\S]*?)<\/div>/i.exec(grid)
-  const nums = summary ? /(\d+)\s*-\s*(\d+)\s+of\s+(\d+)/i.exec(cleanText(summary[1])) : null
-  if (nums) return { total: Number(nums[3]), from: Number(nums[1]), to: Number(nums[2]), headers, rows }
-  return { total: rows.length, from: rows.length ? 1 : 0, to: rows.length, headers, rows }
+  const nums = summary ? /([\d,]+)\s*-\s*([\d,]+)\s+of\s+([\d,]+)/i.exec(cleanText(summary[1])) : null
+  const n = (v) => Number(v.replace(/,/g, ''))
+  if (nums) return { total: n(nums[3]), from: n(nums[1]), to: n(nums[2]), headers, rows }
+  // Without Synnefo's own "of N" a non-empty grid cannot be trusted.
+  if (rows.length > 0) throw new SynnefoLayoutError()
+  return { total: 0, from: 0, to: 0, headers, rows }
 }
