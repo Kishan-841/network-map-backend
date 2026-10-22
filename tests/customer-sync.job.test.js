@@ -181,7 +181,91 @@ describe('runZoneFetch', () => {
     expect(client.calls).toHaveLength(1)
     expect(customerService.calls).toHaveLength(0)
     expect(last).toMatchObject({ status: 'DONE', createdCount: 0, updatedCount: 0, unchangedCount: 0, skippedCount: 0 })
-    expect(last.report).toEqual({ empty: true })
+    expect(last.report).toMatchObject({ empty: true })
+    expect(last.report.breakdown).toEqual({
+      read: 0,
+      otherZones: 0,
+      notActive: { total: 0, byStatus: {} },
+      activeInZone: 0,
+      buildingNotFound: 0,
+      buildingAmbiguous: 0,
+      invalid: 0,
+      duplicate: 0,
+      importSkipped: 0,
+      created: 0,
+      updated: 0,
+      unchanged: 0,
+      noLongerActive: 0,
+    })
+  })
+
+  it('report.breakdown counts every step and the sums add up', async () => {
+    const rows = [
+      ...makeRows(3, { start: 1, zone: 'OTHER ZONE', status: 'Active' }),
+      ...makeRows(2, { start: 4, zone: 'OTHER ZONE', status: 'Deactive' }),
+      ...makeRows(2, { start: 6, status: 'Deactive' }),
+      ...makeRows(1, { start: 8, status: 'Suspended' }),
+      ...makeRows(1, { start: 9, status: '' }),
+      ...makeRows(2, { start: 10, building: 'Nowhere Heights' }),
+      ...makeRows(3, { start: 12, building: 'Twin Plaza' }),
+      ...makeRows(1, { start: 15 }), // schema-invalid: name too long
+      ...makeRows(2, { start: 16 }), // user16 (created), user17 (importCustomers skips)
+      ...makeRows(1, { start: 18 }), // user18 (updated)
+      ...makeRows(1, { start: 19 }), // user19 (unchanged)
+    ]
+    rows[rows.findIndex((r) => r.Username === 'user15')].Name = 'x'.repeat(130)
+    const dup = { ...rows.find((r) => r.Username === 'user16') }
+    rows.push(dup) // duplicate of user16
+    const buildings = [
+      { id: 'b1', buildingName: 'Sky Tower', zone: { name: ZONE } },
+      { id: 'b2', buildingName: 'Twin Plaza', zone: { name: 'Z1' } },
+      { id: 'b3', buildingName: 'Twin Plaza', zone: { name: 'Z2' } },
+    ]
+    const repo = fakeRepo({ buildings, active: [{ id: 'gone1', username: 'gone', name: 'Gone', mobile: '9800000000' }] })
+    const client = fakeClient(pagesOf(rows))
+    const customerService = {
+      async importCustomers(batch) {
+        const skip = batch.filter((r) => r.username === 'user17')
+        const rest = batch.filter((r) => r.username !== 'user17')
+        const updated = rest.filter((r) => r.username === 'user18').length
+        const unchanged = rest.filter((r) => r.username === 'user19').length
+        return {
+          createdCount: rest.length - updated - unchanged,
+          updatedCount: updated,
+          unchangedCount: unchanged,
+          rows: [],
+          skipped: skip.map((r) => ({ row: r.row, name: r.name, reason: 'Mobile already used' })),
+          flagged: [],
+        }
+      },
+    }
+    await runZoneFetch({ run: baseRun(), client, repo, customerService, recordLog: fakeLog() })
+    const last = repo.updates.at(-1).data
+    const b = last.report.breakdown
+    expect(last.status).toBe('DONE')
+    expect(b).toEqual({
+      read: rows.length,
+      otherZones: 5,
+      notActive: { total: 4, byStatus: { Deactive: 2, Suspended: 1, '(blank)': 1 } },
+      activeInZone: 11,
+      buildingNotFound: 2,
+      buildingAmbiguous: 3,
+      invalid: 1,
+      duplicate: 1,
+      importSkipped: 1,
+      created: 1,
+      updated: 1,
+      unchanged: 1,
+      noLongerActive: 1,
+    })
+    expect(b.read).toBe(b.otherZones + b.notActive.total + b.activeInZone)
+    expect(b.activeInZone).toBe(
+      b.buildingNotFound + b.buildingAmbiguous + b.invalid + b.duplicate + b.importSkipped + b.created + b.updated + b.unchanged,
+    )
+    expect(b.created).toBe(last.createdCount)
+    expect(b.updated).toBe(last.updatedCount)
+    expect(b.unchanged).toBe(last.unchangedCount)
+    expect(b.noLongerActive).toBe(last.report.noLongerActiveTotal)
   })
 
   it('fails on > 400 pages without reading further', async () => {

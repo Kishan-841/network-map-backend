@@ -21,6 +21,23 @@ const schemaReason = (issue) =>
 
 const isActive = (status) => String(status ?? '').trim().toLowerCase() === 'active'
 
+/** Per-step row counts for the report; the empty run gets all zeros. */
+const emptyBreakdown = () => ({
+  read: 0,
+  otherZones: 0,
+  notActive: { total: 0, byStatus: {} },
+  activeInZone: 0,
+  buildingNotFound: 0,
+  buildingAmbiguous: 0,
+  invalid: 0,
+  duplicate: 0,
+  importSkipped: 0,
+  created: 0,
+  updated: 0,
+  unchanged: 0,
+  noLongerActive: 0,
+})
+
 /**
  * Reads one zone's customers (all statuses; only Active rows are written) from Synnefo page by page, checks the read
  * is complete, resolves buildings and upserts through the customer import
@@ -111,7 +128,7 @@ export async function runZoneFetch({
         updatedCount: 0,
         unchangedCount: 0,
         skippedCount: 0,
-        report: { empty: true },
+        report: { empty: true, breakdown: emptyBreakdown() },
       })
       log({ action: 'Finish', description: `Synnefo fetch ${zoneName}: no customers found`, newValue: { zoneName, counts: { created: 0, updated: 0, unchanged: 0, skipped: 0 } }, status: 'SUCCESS' })
       return
@@ -135,14 +152,23 @@ export async function runZoneFetch({
     // ── Keep this zone's Active rows; the rest are counted, not written ──
     const kept = []
     const otherZones = new Map()
+    const breakdown = emptyBreakdown()
+    breakdown.read = gridRows.length
     gridRows.forEach((gridRow, index) => {
       const zone = String(gridRow['Zone Name'] ?? '').trim()
       const inZone = sameZone(zone, zoneName)
       if (inZone && isActive(gridRow.Status)) {
+        breakdown.activeInZone += 1
         kept.push(toImportFields(gridRow, index))
         return
       }
       const status = String(gridRow.Status ?? '').trim()
+      if (!inZone) breakdown.otherZones += 1
+      else {
+        const statusLabel = status || '(blank)'
+        breakdown.notActive.total += 1
+        breakdown.notActive.byStatus[statusLabel] = (breakdown.notActive.byStatus[statusLabel] ?? 0) + 1
+      }
       const label = inZone ? `${zone} (status ${status || 'blank'})` : zone
       otherZones.set(label, (otherZones.get(label) ?? 0) + 1)
     })
@@ -158,12 +184,17 @@ export async function runZoneFetch({
     const { ready, unresolved, moveFlags } = resolveBuildings({ rows: kept, storedByUsername, lookup, zoneName })
 
     // ── Same row checks as the HTTP import; a bad row is a skip, not a failed write ──
+    for (const g of unresolved) {
+      if (g.reason === 'Building not found') breakdown.buildingNotFound += g.rows
+      else breakdown.buildingAmbiguous += g.rows
+    }
     const valid = []
     const preSkipped = []
     for (const { buildingName: _buildingName, ...fields } of ready) {
       const parsed = importRowSchema.safeParse(fields)
       if (parsed.success) valid.push(parsed.data)
       else {
+        breakdown.invalid += 1
         preSkipped.push({
           row: fields.row,
           name: fields.name || fields.username || `row ${fields.row}`,
@@ -183,6 +214,7 @@ export async function runZoneFetch({
       if (row.username || normaliseMobile(row.mobile)) {
         const identity = customerIdentity(row)
         if (seen.has(identity)) {
+          breakdown.duplicate += 1
           preSkipped.push({ row: row.row, name: row.name || row.username || `row ${row.row}`, reason: 'Duplicate in this file' })
           continue
         }
@@ -204,10 +236,14 @@ export async function runZoneFetch({
       createdCount += res.createdCount
       updatedCount += res.updatedCount
       unchangedCount += res.unchangedCount
+      breakdown.importSkipped += res.skipped.length
       skipped.push(...res.skipped)
       flagged.push(...res.flagged)
     }
     flagged.push(...moveFlags)
+    breakdown.created = createdCount
+    breakdown.updated = updatedCount
+    breakdown.unchanged = unchangedCount
 
     // ── Stored Active customers in this zone that Synnefo no longer lists ──
     const fetched = new Set(usernames)
@@ -223,12 +259,15 @@ export async function runZoneFetch({
     const unresolvedRows = unresolved.reduce((sum, g) => sum + g.rows, 0)
     const skippedCount = skipped.length + unresolvedRows
 
+    breakdown.noLongerActive = noLongerActive.length
+
     const report = {}
     capped(report, 'skipped', skipped)
     capped(report, 'flagged', flagged)
     capped(report, 'unresolvedBuildings', unresolved)
     capped(report, 'otherZones', [...otherZones].map(([zone, rows]) => ({ zone, rows })))
     capped(report, 'noLongerActive', noLongerActive)
+    report.breakdown = breakdown
 
     await repo.updateRun(run.id, {
       status: 'DONE',
