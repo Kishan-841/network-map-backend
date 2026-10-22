@@ -10,9 +10,12 @@ import { findLinks, isLoginPage, parseGrid, parseLoginForm } from './parse.js'
 
 const MAX_HOPS = 5
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
-const BLANK_FILTERS = [
-  'user', 'users_name', 'first_name', 'site_name', 'operator_name', 'ip_address',
-  'plan_act_date', 'plan_renew', 'plan_expiry', 'planId', 'bldng_name', 'field2', 'security_deposit',
+// The Mobile-No grid's own filter fields, in page order. Live finding 22 Oct:
+// `zone` filters; `status` is left blank (All) because combining it with zone
+// made Synnefo drop the zone filter. The job keeps only Active rows itself.
+const FILTERS = [
+  'users_name', 'first_name', 'mobile_no', 'email_id', 'address', 'field1', 'opname',
+  'plan_act_date', 'plan_renew', 'plan_expiry', 'planId', 'zone', 'bldng', 'area', 'flatno', 'status',
 ]
 
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -177,16 +180,14 @@ export function createSynnefoClient({
 
   function pageUrl(zoneName, page) {
     const url = new URL(gridUrl, `${base}/`)
-    for (const f of BLANK_FILTERS) url.searchParams.append(`Userdetails[${f}]`, '')
-    url.searchParams.append('Userdetails[zone_name]', zoneName)
-    url.searchParams.append('Userdetails[status]', 'Active')
+    for (const f of FILTERS) url.searchParams.append(`Userdetails[${f}]`, f === 'zone' ? zoneName : '')
     url.searchParams.append('Userdetails_sort', 'user')
     url.searchParams.append('Userdetails_page', String(page))
     return url.toString()
   }
 
   /**
-   * One page of the customer grid for a zone (status Active). Logs in on first
+   * One page of the customer grid for a zone (all statuses; status is not filtered, see FILTERS). Logs in on first
    * use, and once more if the session has expired.
    */
   async function fetchZonePage({ zoneName, page }) {
