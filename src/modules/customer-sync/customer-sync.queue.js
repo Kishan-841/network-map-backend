@@ -3,14 +3,30 @@
 export function createSyncQueue({ repo, runJob, log = console }) {
   let draining = false
   let stopped = false
+  let kickedAgain = false
+  let ready = null // set by recoverOnBoot: nothing runs until it settles
 
   async function drain() {
-    if (draining) return
+    if (draining) {
+      kickedAgain = true
+      return
+    }
     draining = true
     try {
+      if (ready) await ready.catch(() => {})
       while (!stopped) {
-        const run = await repo.nextQueued()
-        if (!run) break
+        kickedAgain = false
+        let run
+        try {
+          run = await repo.nextQueued()
+        } catch (err) {
+          log.error?.('Synnefo fetch queue error:', err?.message)
+          break
+        }
+        if (!run) {
+          if (kickedAgain) continue // a run was queued while we were checking
+          break
+        }
         try {
           await runJob(run)
         } catch (err) {
@@ -20,8 +36,6 @@ export function createSyncQueue({ repo, runJob, log = console }) {
             .catch(() => {})
         }
       }
-    } catch (err) {
-      log.error?.('Synnefo fetch queue error:', err?.message)
     } finally {
       draining = false
     }
@@ -33,7 +47,10 @@ export function createSyncQueue({ repo, runJob, log = console }) {
       void drain()
     },
     /** Server start: runs left RUNNING by a dead process are marked FAILED. */
-    recoverOnBoot: () => repo.failRunning('Server restarted'),
+    recoverOnBoot() {
+      ready = Promise.resolve(repo.failRunning('Server restarted'))
+      return ready
+    },
     stop() {
       stopped = true
     },

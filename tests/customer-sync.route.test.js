@@ -69,10 +69,17 @@ describe('customer-sync routes', () => {
     expect((await start({ zoneNames: [] })).status).toBe(400)
   })
 
+  it('a non-array zoneNames is a 400 and does not crash the audit hook', async () => {
+    expect((await start({ zoneNames: 'abc' })).status).toBe(400)
+    expect((await start({ zoneNames: 5 })).status).toBe(400)
+    await new Promise((r) => setTimeout(r, 50))
+    expect((await start({ zoneNames: [`${S}-after`] })).status).toBe(202)
+  })
+
   it('lists runs and 404s an unknown run', async () => {
     const list = await request(app).get('/api/v1/customer-sync/runs?limit=5').set(ADMIN)
     expect(list.status).toBe(200)
-    expect(Array.isArray(list.body.data.runs ?? list.body.data)).toBe(true)
+    expect(Array.isArray(list.body.data.runs)).toBe(true)
     expect((await request(app).get('/api/v1/customer-sync/runs/nope').set(ADMIN)).status).toBe(404)
   })
 

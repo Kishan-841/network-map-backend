@@ -75,4 +75,59 @@ describe('createSyncQueue', () => {
     expect(ran).toEqual(['a', 'b'])
     expect(repo.updateRun).toHaveBeenCalledWith('a', expect.objectContaining({ status: 'FAILED', error: 'Unexpected error' }))
   })
+
+  it('kick before recoverOnBoot resolves waits: failRunning precedes the first job', async () => {
+    const repo = fakeRepo([{ id: 'a' }])
+    const order = []
+    let finish
+    repo.failRunning = vi.fn(() => new Promise((r) => { finish = () => { order.push('recovered'); r(1) } }))
+    const q = createSyncQueue({ repo, runJob: async () => { order.push('job') }, log: silent })
+    q.recoverOnBoot()
+    q.kick()
+    await tick()
+    expect(order).toEqual([])
+    finish()
+    await tick()
+    expect(order).toEqual(['recovered', 'job'])
+  })
+
+  it('a kick during the final empty check is not lost', async () => {
+    const queued = []
+    let q
+    let calls = 0
+    const repo = {
+      nextQueued: vi.fn(async () => {
+        calls++
+        if (calls === 1) {
+          queued.push({ id: 'late' })
+          q.kick() // arrives while this check is in flight, which then answers "none"
+          return null
+        }
+        return queued.shift() ?? null
+      }),
+      updateRun: vi.fn(),
+      failRunning: vi.fn(),
+    }
+    const ran = []
+    q = createSyncQueue({ repo, runJob: async (r) => { ran.push(r.id) }, log: silent })
+    q.kick()
+    await new Promise((r) => setTimeout(r, 30))
+    expect(ran).toEqual(['late'])
+  })
+
+  it('a throwing nextQueued ends the drain and a later kick works', async () => {
+    let fail = true
+    const repo = {
+      nextQueued: vi.fn(async () => { if (fail) throw new Error('db'); return null }),
+      updateRun: vi.fn(),
+      failRunning: vi.fn(),
+    }
+    const q = createSyncQueue({ repo, runJob: async () => {}, log: silent })
+    q.kick()
+    await tick()
+    fail = false
+    q.kick()
+    await tick()
+    expect(repo.nextQueued).toHaveBeenCalledTimes(2)
+  })
 })

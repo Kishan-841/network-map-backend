@@ -13,8 +13,8 @@ customerSyncRoutes.use(requireAuth, requireRole('ADMIN'))
 customerSyncRoutes.get('/zones', customerSyncController.zones)
 
 const auditStart = audit('CustomerSync', 'Start', {
-  describe: (req) => `Fetch customers from Synnefo: ${(req.body?.zoneNames ?? []).join(', ')}`,
-  newValue: (req) => ({ zoneNames: req.body?.zoneNames, dryRun: req.body?.dryRun === true }),
+  describe: (req) => `Fetch customers from Synnefo: ${(Array.isArray(req.body?.zoneNames) ? req.body.zoneNames : []).join(', ')}`,
+  newValue: (req) => ({ zoneNames: Array.isArray(req.body?.zoneNames) ? req.body.zoneNames : [], dryRun: req.body?.dryRun === true }),
 })
 
 customerSyncRoutes.post(
