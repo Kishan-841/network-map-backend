@@ -1,4 +1,4 @@
-import { matchBuildingNames } from '../../lib/customers.js'
+import { customerIdentity, matchBuildingNames, normaliseMobile } from '../../lib/customers.js'
 import { resolveBuildings, sameZone, toImportFields } from '../../lib/synnefo/map-rows.js'
 import { SynnefoLayoutError, SynnefoLoginError, SynnefoRequestError } from '../../lib/synnefo/errors.js'
 import { importRowSchema } from '../customers/customer.schemas.js'
@@ -14,6 +14,10 @@ const capped = (report, key, list) => {
   report[key] = list.slice(0, REPORT_CAP)
   report[`${key}Total`] = list.length
 }
+
+/** `field: message` from the first zod issue. */
+const schemaReason = (issue) =>
+  issue ? `${issue.path.join('.')}: ${issue.message}` : 'Invalid row'
 
 const isActive = (status) => String(status ?? '').trim().toLowerCase() === 'active'
 
@@ -114,6 +118,10 @@ export async function runZoneFetch({
       latestTotal = out.total
       gridRows.push(...out.rows)
       await progress(page)
+      // Stricter than "compare at the end": a total that moves (up OR down)
+      // shifts rows across pages, so an Active customer can be skipped while
+      // rowsRead still equals the new total.
+      if (out.total !== first.total) throw new StopRun('Synnefo changed during the read — fetch again')
     }
     if (gridRows.length !== latestTotal) throw new StopRun('Synnefo changed during the read — fetch again')
 
@@ -144,27 +152,46 @@ export async function runZoneFetch({
 
     // ── Same row checks as the HTTP import; a bad row is a skip, not a failed write ──
     const valid = []
-    const schemaSkipped = []
+    const preSkipped = []
     for (const { buildingName: _buildingName, ...fields } of ready) {
       const parsed = importRowSchema.safeParse(fields)
       if (parsed.success) valid.push(parsed.data)
       else {
-        schemaSkipped.push({
+        preSkipped.push({
           row: fields.row,
           name: fields.name || fields.username || `row ${fields.row}`,
-          reason: parsed.error.issues[0]?.message ?? 'Invalid row',
+          reason: schemaReason(parsed.error.issues[0]),
         })
       }
+    }
+
+    // ── One identity once across the whole read ──
+    // importCustomers only spots duplicates inside one call; a zone can span
+    // several 1,000-row chunks, so repeats (rows shifting across a page
+    // boundary) are dropped here with the same reason, using the same identity
+    // (username, else building + normalised mobile).
+    const unique = []
+    const seen = new Set()
+    for (const row of valid) {
+      if (row.username || normaliseMobile(row.mobile)) {
+        const identity = customerIdentity(row)
+        if (seen.has(identity)) {
+          preSkipped.push({ row: row.row, name: row.name || row.username || `row ${row.row}`, reason: 'Duplicate in this file' })
+          continue
+        }
+        seen.add(identity)
+      }
+      unique.push(row)
     }
 
     // ── Write (or preview) in route-sized chunks ──
     let createdCount = 0
     let updatedCount = 0
     let unchangedCount = 0
-    const skipped = [...schemaSkipped]
+    const skipped = [...preSkipped]
     const flagged = []
-    for (let i = 0; i < valid.length; i += IMPORT_CHUNK) {
-      const res = await customerService.importCustomers(valid.slice(i, i + IMPORT_CHUNK), { id: run.startedById }, { dryRun })
+    for (let i = 0; i < unique.length; i += IMPORT_CHUNK) {
+      const res = await customerService.importCustomers(unique.slice(i, i + IMPORT_CHUNK), { id: run.startedById }, { dryRun })
       createdCount += res.createdCount
       updatedCount += res.updatedCount
       unchangedCount += res.unchangedCount
@@ -176,7 +203,8 @@ export async function runZoneFetch({
     // ── Stored Active customers in this zone that Synnefo no longer lists ──
     const fetched = new Set(usernames)
     const noLongerActive = (await repo.listActiveInZone(zoneName))
-      .filter((c) => !c.username || !fetched.has(c.username))
+      // A stored customer with no username can never be matched against Synnefo.
+      .filter((c) => c.username && !fetched.has(c.username))
       .map((c) => ({ id: c.id, name: c.name, mobile: c.mobile, buildingName: c.building?.buildingName ?? null }))
 
     // skippedCount = schema-invalid skips + importCustomers skips + rows whose

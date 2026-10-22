@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { runZoneFetch } from '../src/modules/customer-sync/run-zone-fetch.js'
-import { SynnefoLoginError, SynnefoRequestError } from '../src/lib/synnefo/errors.js'
+import { SynnefoLayoutError, SynnefoLoginError, SynnefoRequestError } from '../src/lib/synnefo/errors.js'
 
 const ZONE = 'MORYA INTERNET'
 const HEADERS = ['Sr.no', 'Username', 'Name', 'Mobile No', 'Zone Name', 'Building Name', 'Status']
@@ -195,6 +195,37 @@ describe('runZoneFetch', () => {
     expect(last.error).toBe('Synnefo login failed')
   })
 
+  it('layout change fails the run and writes nothing', async () => {
+    const { client, customerService, last } = await go({
+      pages: pagesOf(makeRows(60)),
+      script: { 2: [new SynnefoLayoutError()] },
+    })
+    expect(client.calls.map((c) => c.page)).toEqual([1, 2])
+    expect(customerService.calls).toHaveLength(0)
+    expect(last.status).toBe('FAILED')
+    expect(last.error).toBe('Synnefo page layout changed')
+  })
+
+  it('a shrinking total fails the run at once and writes nothing', async () => {
+    const { client, customerService, last } = await go({ pages: pagesOf(makeRows(60), { 2: 59 }) })
+    expect(client.calls.map((c) => c.page)).toEqual([1, 2])
+    expect(customerService.calls).toHaveLength(0)
+    expect(last.status).toBe('FAILED')
+    expect(last.error).toBe('Synnefo changed during the read — fetch again')
+  })
+
+  it('a duplicate username across import chunks is skipped once, not created twice', async () => {
+    const rows = makeRows(1010)
+    rows[1004].Username = 'user1'
+    const { customerService, last } = await go({ pages: pagesOf(rows) })
+    expect(customerService.calls).toHaveLength(2)
+    const sent = customerService.calls.flatMap((c) => c.rows)
+    expect(sent.filter((r) => r.username === 'user1')).toHaveLength(1)
+    expect(last.createdCount).toBe(1009)
+    expect(last.report.skipped).toEqual([{ row: 1005, name: 'Fixture Person 1005', reason: 'Duplicate in this file' }])
+    expect(last.skippedCount).toBe(1)
+  })
+
   it('count drift fails the run and writes nothing', async () => {
     const { client, customerService, last } = await go({ pages: pagesOf(makeRows(60), { 3: 61 }) })
     expect(client.calls).toHaveLength(3)
@@ -241,7 +272,7 @@ describe('runZoneFetch', () => {
     expect(customerService.calls[0].rows).toHaveLength(29)
     expect(last.report.skipped).toHaveLength(1)
     expect(last.report.skipped[0]).toMatchObject({ row: 5, name: 'Fixture Person 5' })
-    expect(typeof last.report.skipped[0].reason).toBe('string')
+    expect(last.report.skipped[0].reason).toMatch(/^address: /)
     expect(last.report.skippedTotal).toBe(1)
     expect(last.skippedCount).toBe(1)
   })
@@ -259,6 +290,7 @@ describe('runZoneFetch', () => {
       active: [
         { id: 'c1', name: 'Still Here', mobile: '9870000001', username: 'user1', building: { buildingName: 'Sky Tower' } },
         { id: 'c2', name: 'Gone Person', mobile: '9811111111', username: 'olduser', building: { buildingName: 'Sky Tower' } },
+        { id: 'c3', name: 'Hand Added', mobile: '9822222222', username: null, building: { buildingName: 'Sky Tower' } },
       ],
     })
     const { last } = await go({ pages: pagesOf(makeRows(10)), repo })
