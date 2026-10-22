@@ -150,22 +150,39 @@ export function createSynnefoClient({
     dashboard = null
   }
 
-  async function ensureReady() {
-    if (!jar.size || !gridUrl) {
-      reset()
-      await login()
-      await discoverGrid()
+  // Login + grid discovery is a multi-request sequence: callers share one
+  // in-flight run, and `epoch` tells a caller whether the session was renewed
+  // since its own request started.
+  let readying = null
+  let epoch = 0
+
+  function establish() {
+    if (!readying) {
+      readying = (async () => {
+        reset()
+        await login()
+        await discoverGrid()
+        epoch += 1
+      })().finally(() => {
+        readying = null
+      })
     }
+    return readying
+  }
+
+  async function ensureReady() {
+    if (readying) return readying
+    if (!jar.size || !gridUrl) return establish()
   }
 
   function pageUrl(zoneName, page) {
-    const q = new URLSearchParams()
-    for (const f of BLANK_FILTERS) q.append(`Userdetails[${f}]`, '')
-    q.append('Userdetails[zone_name]', zoneName)
-    q.append('Userdetails[status]', 'Active')
-    q.append('Userdetails_sort', 'user')
-    q.append('Userdetails_page', String(page))
-    return `${gridUrl}?${q.toString()}`
+    const url = new URL(gridUrl, `${base}/`)
+    for (const f of BLANK_FILTERS) url.searchParams.append(`Userdetails[${f}]`, '')
+    url.searchParams.append('Userdetails[zone_name]', zoneName)
+    url.searchParams.append('Userdetails[status]', 'Active')
+    url.searchParams.append('Userdetails_sort', 'user')
+    url.searchParams.append('Userdetails_page', String(page))
+    return url.toString()
   }
 
   /**
@@ -175,10 +192,12 @@ export function createSynnefoClient({
   async function fetchZonePage({ zoneName, page }) {
     if (!enabled) throw new SynnefoRequestError()
     await ensureReady()
+    const seen = epoch
     let html = await request(pageUrl(zoneName, page))
     if (isLoginPage(html)) {
-      reset()
-      await ensureReady()
+      // Another caller may already have renewed the session; only then skip.
+      if (epoch === seen) await establish()
+      else await ensureReady()
       html = await request(pageUrl(zoneName, page))
       if (isLoginPage(html)) throw new SynnefoLoginError()
     }

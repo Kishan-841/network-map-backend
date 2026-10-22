@@ -112,6 +112,34 @@ describe('synnefo client', () => {
     expect(waits.every((w) => w >= 500)).toBe(true)
   })
 
+  it('two concurrent calls on a cold client log in once', async () => {
+    const { client, calls } = make([...loginSeq(), res(fx('grid-page1.html')), res(fx('grid-last.html'))])
+    const [a, b] = await Promise.all([
+      client.fetchZonePage({ zoneName: 'Z', page: 1 }),
+      client.fetchZonePage({ zoneName: 'Z', page: 2 }),
+    ])
+    expect(a.rows.length).toBeGreaterThan(0)
+    expect(b.rows.length).toBeGreaterThan(0)
+    expect(calls.filter((c) => c.method === 'POST').length).toBe(1)
+  })
+
+  it('appends to a grid URL that already has a query string', async () => {
+    const dash = fx('dashboard.html').replaceAll('/ENC2', '/index.php?r=userdetails/admin')
+    const { client, calls } = make([
+      res(fx('login.html'), { cookie: 'PHPSESSID=abc123; path=/' }),
+      res('', { status: 302, location: '/dash' }),
+      res(dash),
+      res(fx('grid-other-layout.html')),
+      res(fx('grid-page1.html')),
+      res(fx('grid-last.html')),
+    ])
+    await client.fetchZonePage({ zoneName: 'Z', page: 2 })
+    const u = calls.at(-1).url
+    expect(u.startsWith(`${BASE}/index.php?r=userdetails%2Fadmin&Userdetails%5Buser%5D=`)).toBe(true)
+    expect(u.split('?').length).toBe(2)
+    expect(u).toContain('Userdetails_page=2')
+  })
+
   it('refuses a cross-origin redirect', async () => {
     const { client } = make([res('', { status: 302, location: 'https://evil.test/' })])
     await expect(client.fetchZonePage({ zoneName: 'Z', page: 1 })).rejects.toBeInstanceOf(SynnefoRequestError)
