@@ -120,6 +120,24 @@ async function go({ pages, script, repo = fakeRepo(), run = baseRun(), now, ...r
 }
 
 describe('runZoneFetch', () => {
+  it('shouldStop after page 1 ends FAILED Server restarted and writes nothing', async () => {
+    let c = 0
+    const { client, customerService, last } = await go({
+      pages: pagesOf(makeRows(60)),
+      shouldStop: () => c++ >= 1,
+    })
+    expect(client.calls.map((x) => x.page)).toEqual([1])
+    expect(customerService.calls).toHaveLength(0)
+    expect(last.status).toBe('FAILED')
+    expect(last.error).toBe('Server restarted')
+  })
+
+  it('DONE clears error explicitly', async () => {
+    const { last } = await go({ pages: pagesOf(makeRows(10)) })
+    expect(last.status).toBe('DONE')
+    expect(last).toHaveProperty('error', null)
+  })
+
   it('imports only Active rows; other statuses go to otherZones; completeness counts all rows', async () => {
     const rows = [
       ...makeRows(3, { start: 1, status: 'Active' }),

@@ -28,7 +28,7 @@ export function createSyncQueue({ repo, runJob, log = console }) {
           break
         }
         try {
-          const outcome = await runJob(run)
+          const outcome = await runJob(run, { shouldStop: () => stopped })
           if (outcome?.loginFailed) {
             // Retrying with the same bad password would hammer Synnefo's login.
             await repo.failQueued('Not started — Synnefo login failed').catch(() => {})

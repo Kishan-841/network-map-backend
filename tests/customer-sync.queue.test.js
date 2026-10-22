@@ -16,6 +16,25 @@ function fakeRepo(runs) {
 }
 
 describe('createSyncQueue', () => {
+  it('stop() makes shouldStop() true for the job in flight', async () => {
+    const repo = fakeRepo([{ id: 'a' }])
+    let seen
+    let release
+    const runJob = (run, ctl) =>
+      new Promise((resolve) => {
+        seen = ctl.shouldStop
+        release = resolve
+      })
+    const q = createSyncQueue({ repo, runJob, log: silent })
+    q.kick()
+    await tick()
+    expect(seen()).toBe(false)
+    q.stop()
+    expect(seen()).toBe(true)
+    release()
+    await tick()
+  })
+
   it('a failed login fails the other queued runs and stops; a later kick runs new work', async () => {
     const repo = fakeRepo([{ id: 'a' }, { id: 'b' }, { id: 'c' }])
     const runJob = vi.fn(async () => ({ loginFailed: true }))

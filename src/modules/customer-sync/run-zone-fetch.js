@@ -36,7 +36,7 @@ const isActive = (status) => String(status ?? '').trim().toLowerCase() === 'acti
  *   repo: { updateRun: Function, listUsernames: Function, listActiveInZone: Function, listBuildingsForLookup: Function },
  *   customerService: { importCustomers: Function },
  *   recordLog: (entry: object) => unknown,
- *   now?: () => number, timeLimitMs?: number, maxPages?: number, maxConsecutiveErrors?: number,
+ *   now?: () => number, timeLimitMs?: number, maxPages?: number, maxConsecutiveErrors?: number, shouldStop?: () => boolean,
  * }} deps
  * @returns {Promise<{ loginFailed?: true }>} `loginFailed` tells the queue to stop
  */
@@ -50,6 +50,7 @@ export async function runZoneFetch({
   timeLimitMs = 900_000,
   maxPages = 400,
   maxConsecutiveErrors = 3,
+  shouldStop = () => false,
 }) {
   const zoneName = run.zoneName
   const dryRun = Boolean(run.dryRun)
@@ -70,6 +71,7 @@ export async function runZoneFetch({
   let consecutiveErrors = 0
   async function fetchPage(page) {
     for (;;) {
+      if (shouldStop()) throw new StopRun('Server restarted')
       if (now() - startedAt > timeLimitMs) throw new StopRun('Took too long — stopped after 15 minutes')
       try {
         const out = await client.fetchZonePage({ zoneName, page })
@@ -103,6 +105,7 @@ export async function runZoneFetch({
     if (first.total === 0) {
       await repo.updateRun(run.id, {
         status: 'DONE',
+        error: null,
         finishedAt: new Date(now()),
         createdCount: 0,
         updatedCount: 0,
@@ -188,6 +191,8 @@ export async function runZoneFetch({
       unique.push(row)
     }
 
+    if (shouldStop()) throw new StopRun('Server restarted')
+
     // ── Write (or preview) in route-sized chunks ──
     let createdCount = 0
     let updatedCount = 0
@@ -227,6 +232,7 @@ export async function runZoneFetch({
 
     await repo.updateRun(run.id, {
       status: 'DONE',
+      error: null,
       finishedAt: new Date(now()),
       createdCount,
       updatedCount,
