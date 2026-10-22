@@ -1,0 +1,71 @@
+import { describe, it, expect } from 'vitest'
+import fs from 'node:fs'
+import { isLoginPage, parseLoginForm, findLinks, parseGrid, REQUIRED_HEADERS } from '../src/lib/synnefo/parse.js'
+import { SynnefoLayoutError, SynnefoLoginError, SynnefoRequestError } from '../src/lib/synnefo/errors.js'
+
+const fx = (name) => fs.readFileSync(new URL(`./fixtures/synnefo/${name}`, import.meta.url), 'utf8')
+
+describe('synnefo errors', () => {
+  it('set a name and a fixed message', () => {
+    for (const E of [SynnefoLoginError, SynnefoLayoutError, SynnefoRequestError]) {
+      const e = new E()
+      expect(e).toBeInstanceOf(Error)
+      expect(e.name).toBe(E.name)
+      expect(e.message.length).toBeGreaterThan(0)
+    }
+  })
+})
+
+describe('synnefo login page', () => {
+  it('recognises the login page only', () => {
+    expect(isLoginPage(fx('login.html'))).toBe(true)
+    expect(isLoginPage(fx('grid-page1.html'))).toBe(false)
+  })
+  it('reads the form action and csrf token', () => {
+    expect(parseLoginForm(fx('login.html'))).toEqual({ action: '/LOGINPATH', csrfToken: 'TOKEN123' })
+    expect(() => parseLoginForm(fx('grid-page1.html'))).toThrow(SynnefoLayoutError)
+  })
+})
+
+describe('synnefo findLinks', () => {
+  it('returns de-duplicated hrefs by link text', () => {
+    expect(findLinks(fx('dashboard.html'), 'User Management')).toEqual(['/ENC1', '/ENC2'])
+    expect(findLinks(fx('dashboard.html'), 'user management')).toEqual(['/ENC1', '/ENC2'])
+    expect(findLinks(fx('dashboard.html'), 'Nope')).toEqual([])
+  })
+})
+
+describe('synnefo parseGrid', () => {
+  it('parses a full page', () => {
+    const g = parseGrid(fx('grid-page1.html'))
+    expect(g.total).toBe(60)
+    expect(g.from).toBe(1)
+    expect(g.to).toBe(25)
+    expect(g.rows).toHaveLength(25)
+    expect(g.headers).toContain('Mobile No')
+    expect(g.headers).toContain('Username')
+    expect(g.rows[0]['Mobile No']).toBe('9000000001')
+    expect(g.rows[0].Username).toBe('1001')
+    expect('Password' in g.rows[0]).toBe(false)
+    expect(g.rows[0].Name).toBe('Test & Sons Person 1')
+    expect(g.rows[0]['Installation Address']).toBe('Flat 1, Test Road')
+  })
+  it('parses the last page', () => {
+    const g = parseGrid(fx('grid-last.html'))
+    expect(g).toMatchObject({ total: 60, from: 51, to: 60 })
+    expect(g.rows).toHaveLength(10)
+  })
+  it('treats no results as an empty grid', () => {
+    const g = parseGrid(fx('grid-empty.html'))
+    expect(g.total).toBe(0)
+    expect(g.rows).toEqual([])
+  })
+  it('returns null when there is no grid', () => {
+    expect(parseGrid(fx('dashboard.html'))).toBeNull()
+  })
+  it('throws when a required header is missing', () => {
+    expect(() => parseGrid(fx('grid-no-mobile.html'))).toThrow(SynnefoLayoutError)
+    expect(() => parseGrid(fx('grid-other-layout.html'))).toThrow('Synnefo page layout changed')
+    expect(REQUIRED_HEADERS).toContain('Mobile No')
+  })
+})
