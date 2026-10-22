@@ -9,6 +9,7 @@ import {
   createCustomerSyncService,
   setCustomerSyncServiceForTests,
 } from '../src/modules/customer-sync/customer-sync.service.js'
+import { createPreviewStore } from '../src/modules/customer-sync/preview-store.js'
 
 const app = createApp()
 const S = `csr-${Date.now()}`
@@ -20,8 +21,10 @@ const ADMIN = auth(IDS.admin, 'ADMIN')
 const SV = auth(IDS.surveyor, 'SURVEYOR')
 let kicks = 0
 const fakeQueue = { kick: () => { kicks++ }, recoverOnBoot: async () => 0, stop() {} }
+const store = createPreviewStore()
+const links = new Map()
 const make = (enabled) =>
-  createCustomerSyncService({ repo: customerSyncRepository, queue: fakeQueue, enabled })
+  createCustomerSyncService({ repo: customerSyncRepository, queue: fakeQueue, enabled, getStore: () => store, applyFrom: links })
 
 beforeAll(async () => {
   for (const [k, role] of [['admin', 'ADMIN'], ['surveyor', 'SURVEYOR']]) {
@@ -95,5 +98,79 @@ describe('customer-sync routes', () => {
     setCustomerSyncServiceForTests(make(true))
     expect(res.status).toBe(503)
     expect(res.body.error.code).toBe('SYNNEFO_DISABLED')
+  })
+})
+
+describe('POST /runs/:id/apply', () => {
+  const apply = (id, who = ADMIN) => request(app).post(`/api/v1/customer-sync/runs/${id}/apply`).set(who).send()
+  const seed = (data) =>
+    prisma.customerSyncRun.create({ data: { zoneName: `${S}-ap`, status: 'DONE', dryRun: true, startedById: IDS.admin, ...data } })
+  const held = (id) => store.put(id, { zoneName: `${S}-ap`, rows: [], breakdown: {}, report: {}, at: Date.now() })
+
+  it('SURVEYOR gets 403', async () => {
+    const p = await seed({})
+    held(p.id)
+    expect((await apply(p.id, SV)).status).toBe(403)
+  })
+
+  it('404 for an unknown run', async () => {
+    expect((await apply('nope')).status).toBe(404)
+  })
+
+  it('409 NOT_A_PREVIEW for a real run or an unfinished preview', async () => {
+    const real = await seed({ dryRun: false })
+    const queued = await seed({ status: 'QUEUED' })
+    for (const r of [real, queued]) {
+      held(r.id)
+      const res = await apply(r.id)
+      expect(res.status).toBe(409)
+      expect(res.body.error.code).toBe('NOT_A_PREVIEW')
+    }
+  })
+
+  it('410 PREVIEW_EXPIRED when the rows are no longer held', async () => {
+    const p = await seed({})
+    const res = await apply(p.id)
+    expect(res.status).toBe(410)
+    expect(res.body.error).toEqual({ code: 'PREVIEW_EXPIRED', message: 'This preview has expired — fetch again' })
+  })
+
+  it('202 creates a real run, records the link, kicks, audits; a second call reuses it', async () => {
+    const p = await seed({})
+    held(p.id)
+    const before = kicks
+    const res = await apply(p.id)
+    expect(res.status).toBe(202)
+    const run = res.body.data.runs[0]
+    expect(run).toMatchObject({ zoneName: `${S}-ap`, dryRun: false, status: 'QUEUED', startedById: IDS.admin })
+    expect(links.get(run.id)).toBe(p.id)
+    expect(kicks).toBe(before + 1)
+
+    const again = await apply(p.id)
+    expect(again.status).toBe(200)
+    expect(again.body.data.runs[0].id).toBe(run.id)
+    expect(kicks).toBe(before + 1)
+
+    // Still reused once the rows were taken and the run is DONE.
+    store.take(p.id)
+    await prisma.customerSyncRun.update({ where: { id: run.id }, data: { status: 'DONE' } })
+    expect((await apply(p.id)).body.data.runs[0].id).toBe(run.id)
+
+    await new Promise((r) => setTimeout(r, 100))
+    const log = await prisma.systemLog.findFirst({
+      where: { userId: IDS.admin, module: 'CustomerSync', action: 'Start', recordId: run.id },
+      orderBy: { createdAt: 'asc' },
+    })
+    expect(log?.newValue).toEqual({ zoneNames: [`${S}-ap`], dryRun: false, fromPreview: p.id })
+  })
+
+  it('a FAILED apply run is not reused', async () => {
+    const p = await seed({})
+    const failed = await seed({ dryRun: false, status: 'FAILED' })
+    links.set(failed.id, p.id)
+    held(p.id)
+    const res = await apply(p.id)
+    expect(res.status).toBe(202)
+    expect(res.body.data.runs[0].id).not.toBe(failed.id)
   })
 })

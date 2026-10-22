@@ -25,5 +25,20 @@ customerSyncRoutes.post(
   customerSyncController.start,
 )
 
+// Saves a preview's rows without reading Synnefo again.
+customerSyncRoutes.post(
+  '/runs/:id/apply',
+  audit('CustomerSync', 'Start', {
+    describe: (req, _old, body) => `Save Synnefo preview: ${body?.data?.runs?.[0]?.zoneName ?? req.params.id}`,
+    recordId: (req, body) => body?.data?.runs?.[0]?.id ?? req.params.id,
+    newValue: (req, body) => ({
+      zoneNames: body?.data?.runs?.[0]?.zoneName ? [body.data.runs[0].zoneName] : [],
+      dryRun: false,
+      fromPreview: req.params.id,
+    }),
+  }),
+  customerSyncController.apply,
+)
+
 customerSyncRoutes.get('/runs', validateQuery(listRunsQuerySchema), customerSyncController.list)
 customerSyncRoutes.get('/runs/:id', customerSyncController.get)

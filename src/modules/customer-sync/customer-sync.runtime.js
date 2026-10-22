@@ -4,23 +4,60 @@ import { systemLogService } from '../system-logs/system-log.service.js'
 import { customerService } from '../customers/customer.controller.js'
 import { getSynnefoClient } from '../../lib/synnefo/client.js'
 import { customerSyncRepository } from './customer-sync.repository.js'
-import { runZoneFetch } from './run-zone-fetch.js'
+import { runZoneFetch as realRunZoneFetch } from './run-zone-fetch.js'
+import { applyPreview as realApplyPreview } from './apply-preview.js'
 import { createSyncQueue } from './customer-sync.queue.js'
+import { previewStore } from './preview-store.js'
 
-export const syncQueue = createSyncQueue({
-  repo: customerSyncRepository,
-  runJob: async (run, { shouldStop } = {}) => {
-    const client = getSynnefoClient()
+/** Real run id → the preview run id it saves (set by POST /runs/:id/apply). */
+export const applyFrom = new Map()
+
+/**
+ * Picks the job for a run: a saved preview's rows when the run came from
+ * "apply" and the preview is still held, else a normal Synnefo fetch.
+ */
+export function createRunJob({
+  getClient,
+  repo,
+  customerService: service,
+  recordLog,
+  getStore,
+  applyFrom: links,
+  runZoneFetch = realRunZoneFetch,
+  applyPreview = realApplyPreview,
+  now = Date.now,
+}) {
+  return async (run, { shouldStop } = {}) => {
+    const previewRunId = links.get(run.id)
+    const previewEntry = previewRunId ? getStore().take(previewRunId) : null
+    if (previewEntry) {
+      return applyPreview({ run, previewEntry, previewRunId, repo, customerService: service, recordLog, now })
+    }
+    const client = getClient()
     const outcome = await runZoneFetch({
       run,
       client,
-      repo: customerSyncRepository,
-      customerService,
+      repo,
+      customerService: service,
       shouldStop,
-      recordLog: (entry) => systemLogService.recordLog(entry),
+      recordLog,
+      onPreviewRows: ({ rows, breakdown, report }) =>
+        getStore().put(run.id, { zoneName: run.zoneName, rows, breakdown, report, at: now() }),
     })
     // Drop the cached session so the next manual fetch logs in afresh.
     if (outcome?.loginFailed) client.reset?.()
     return outcome
-  },
+  }
+}
+
+export const syncQueue = createSyncQueue({
+  repo: customerSyncRepository,
+  runJob: createRunJob({
+    getClient: getSynnefoClient,
+    repo: customerSyncRepository,
+    customerService,
+    recordLog: (entry) => systemLogService.recordLog(entry),
+    getStore: () => previewStore,
+    applyFrom,
+  }),
 })

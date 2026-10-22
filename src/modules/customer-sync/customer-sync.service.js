@@ -2,9 +2,16 @@ import { ApiError } from '../../lib/api-error.js'
 import { foldBuildingName } from '../../lib/customers.js'
 import { getSynnefoClient } from '../../lib/synnefo/client.js'
 import { customerSyncRepository } from './customer-sync.repository.js'
-import { syncQueue } from './customer-sync.runtime.js'
+import { applyFrom as runtimeApplyFrom, syncQueue } from './customer-sync.runtime.js'
+import { previewStore } from './preview-store.js'
 
-export function createCustomerSyncService({ repo, queue, enabled }) {
+export function createCustomerSyncService({
+  repo,
+  queue,
+  enabled,
+  getStore = () => previewStore,
+  applyFrom = runtimeApplyFrom,
+}) {
   const ensureEnabled = () => {
     if (!enabled) throw new ApiError(503, 'SYNNEFO_DISABLED', 'Synnefo is not configured')
   }
@@ -57,6 +64,36 @@ export function createCustomerSyncService({ repo, queue, enabled }) {
       const runs = await work
       queue.kick()
       return runs
+    },
+
+    /**
+     * Saves a finished preview's rows as a real run (no second Synnefo read).
+     * Returns { run, created }: an existing apply run for this preview is reused.
+     */
+    async applyPreview(previewRunId, actor) {
+      const work = chain.then(async () => {
+        const preview = await repo.findRun(previewRunId)
+        if (!preview) throw ApiError.notFound('Sync run not found')
+        if (preview.status !== 'DONE' || !preview.dryRun) {
+          throw new ApiError(409, 'NOT_A_PREVIEW', 'Only a finished preview can be saved')
+        }
+        // Checked before expiry: a saved preview's rows are gone from the store.
+        for (const [runId, fromId] of applyFrom) {
+          if (fromId !== previewRunId) continue
+          const existing = await repo.findRun(runId)
+          if (existing && ['QUEUED', 'RUNNING', 'DONE'].includes(existing.status)) return { run: existing, created: false }
+        }
+        if (!getStore().has(previewRunId)) {
+          throw new ApiError(410, 'PREVIEW_EXPIRED', 'This preview has expired — fetch again')
+        }
+        const run = await repo.createRun({ zoneName: preview.zoneName, dryRun: false, startedById: actor?.id })
+        applyFrom.set(run.id, previewRunId)
+        return { run, created: true }
+      })
+      chain = work.catch(() => {})
+      const out = await work
+      if (out.created) queue.kick()
+      return out
     },
 
     async listRuns(limit) {

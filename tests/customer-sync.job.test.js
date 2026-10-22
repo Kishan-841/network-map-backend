@@ -464,3 +464,43 @@ describe('runZoneFetch', () => {
     expect(JSON.stringify(recordLog.entries)).not.toMatch(/Fixture Person/)
   })
 })
+
+describe('runZoneFetch onPreviewRows', () => {
+  it('a DONE dry run hands over exactly the rows it passed to importCustomers', async () => {
+    const got = []
+    const { customerService, last } = await go({
+      pages: pagesOf(makeRows(30)),
+      run: baseRun({ dryRun: true }),
+      onPreviewRows: (p) => got.push(p),
+    })
+    expect(last.status).toBe('DONE')
+    expect(got).toHaveLength(1)
+    expect(got[0].rows).toEqual(customerService.calls.flatMap((c) => c.rows))
+    expect(got[0].rows[0].buildingId).toBe('b1')
+    expect(got[0].report).toEqual(last.report)
+    expect(got[0].breakdown).toEqual(last.report.breakdown)
+  })
+
+  it('a real run or a failed preview hands over nothing', async () => {
+    const got = []
+    await go({ pages: pagesOf(makeRows(10)), onPreviewRows: (p) => got.push(p) })
+    await go({
+      pages: pagesOf(makeRows(60)),
+      run: baseRun({ dryRun: true }),
+      script: { 2: [new SynnefoLayoutError('x')] },
+      onPreviewRows: (p) => got.push(p),
+    })
+    expect(got).toHaveLength(0)
+  })
+
+  it('a throwing callback does not fail the preview', async () => {
+    const { last } = await go({
+      pages: pagesOf(makeRows(5)),
+      run: baseRun({ dryRun: true }),
+      onPreviewRows: () => {
+        throw new Error('boom')
+      },
+    })
+    expect(last.status).toBe('DONE')
+  })
+})

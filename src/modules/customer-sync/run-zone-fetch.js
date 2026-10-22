@@ -54,7 +54,9 @@ const emptyBreakdown = () => ({
  *   customerService: { importCustomers: Function },
  *   recordLog: (entry: object) => unknown,
  *   now?: () => number, timeLimitMs?: number, maxPages?: number, maxConsecutiveErrors?: number, shouldStop?: () => boolean,
+ *   onPreviewRows?: (preview: { rows: object[], breakdown: object, report: object }) => unknown,
  * }} deps
+ * `onPreviewRows` gets, after a DONE dry run, exactly the rows a real run would have imported.
  * @returns {Promise<{ loginFailed?: true }>} `loginFailed` tells the queue to stop
  */
 export async function runZoneFetch({
@@ -68,6 +70,7 @@ export async function runZoneFetch({
   maxPages = 400,
   maxConsecutiveErrors = 3,
   shouldStop = () => false,
+  onPreviewRows,
 }) {
   const zoneName = run.zoneName
   const dryRun = Boolean(run.dryRun)
@@ -75,6 +78,16 @@ export async function runZoneFetch({
   let loginFailed = false
 
   // Fire-and-forget, like systemLogService.recordLog itself; dry runs log nothing.
+  // A failing callback must not fail a finished preview.
+  const keepPreview = (preview) => {
+    if (!dryRun || !onPreviewRows) return
+    try {
+      onPreviewRows(preview)
+    } catch {
+      // saving later just falls back to a fresh fetch
+    }
+  }
+
   const log = (entry) => {
     if (dryRun) return
     try {
@@ -130,6 +143,7 @@ export async function runZoneFetch({
         skippedCount: 0,
         report: { empty: true, breakdown: emptyBreakdown() },
       })
+      keepPreview({ rows: [], breakdown: emptyBreakdown(), report: { empty: true, breakdown: emptyBreakdown() } })
       log({ action: 'Finish', description: `Synnefo fetch ${zoneName}: no customers found`, newValue: { zoneName, counts: { created: 0, updated: 0, unchanged: 0, skipped: 0 } }, status: 'SUCCESS' })
       return
     }
@@ -279,6 +293,7 @@ export async function runZoneFetch({
       skippedCount,
       report,
     })
+    keepPreview({ rows: unique, breakdown, report })
     // Counts only: no names, mobiles or usernames in the system log.
     log({
       action: 'Finish',

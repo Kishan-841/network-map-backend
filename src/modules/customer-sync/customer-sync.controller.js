@@ -19,6 +19,15 @@ export const customerSyncController = {
     }
   },
 
+  async apply(req, res, next) {
+    try {
+      const { run, created } = await getCustomerSyncService().applyPreview(req.params.id, req.user)
+      res.status(created ? 202 : 200).json({ success: true, data: { runs: [run] } })
+    } catch (err) {
+      next(err)
+    }
+  },
+
   async list(req, res, next) {
     try {
       const runs = await getCustomerSyncService().listRuns(req.validatedQuery.limit)
