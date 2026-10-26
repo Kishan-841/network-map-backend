@@ -6,6 +6,9 @@ import { getOpticalLookup } from './modules/customers/optical-lookup.js'
 import { customerRepository } from './modules/customers/customer.repository.js'
 import { getSynnefoClient } from './lib/synnefo/client.js'
 import { syncQueue } from './modules/customer-sync/customer-sync.runtime.js'
+import { createComplaintPoller } from './modules/complaints/complaint-poller.js'
+import { complaintsRepository } from './modules/complaints/complaints.repository.js'
+import { createSynnefoComplaintSource } from './lib/complaints/synnefo-source.js'
 
 const server = createApp().listen(env.port, () => {
   console.log(`API listening on port ${env.port} (${env.nodeEnv})`)
@@ -33,11 +36,22 @@ if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test') {
   console.log('Synnefo customer fetch: on')
 }
 
+// Complaints from Synnefo: poll the change feed every minute (one ~2 s page),
+// reconcile open ones every 10 min. Shares the Synnefo client's session and
+// request spacing with the customer fetch. Never in createApp(), so tests don't run it.
+let complaintPoller = null
+if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test' && env.complaints.sync) {
+  complaintPoller = createComplaintPoller({ source: createSynnefoComplaintSource(), repo: complaintsRepository })
+  complaintPoller.start(env.complaints.intervalMs)
+  console.log(`Complaint sync from Synnefo: on (every ${Math.round(env.complaints.intervalMs / 1000)} s)`)
+}
+
 // Graceful shutdown: stop accepting connections, then close the DB pool, so
 // container restarts/deploys don't drop in-flight requests or leak connections.
 async function shutdown(signal) {
   console.log(`${signal} received — shutting down`)
   oltSync?.stop()
+  complaintPoller?.stop()
   if (syncStarted) syncQueue.stop()
   server.close(async () => {
     await prisma.$disconnect()

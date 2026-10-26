@@ -98,6 +98,12 @@ export const env = {
     username: process.env.SYNNEFO_USERNAME,
     password: process.env.SYNNEFO_PASSWORD,
   },
+  // Complaints from Synnefo (spec 2026-10-26): a background change-feed poll.
+  // Needs the synnefo block above; COMPLAINT_SYNC=off disables it (set in local dev).
+  complaints: {
+    sync: String(process.env.COMPLAINT_SYNC ?? '').trim().toLowerCase() !== 'off',
+    intervalMs: Math.max(30_000, Number(process.env.COMPLAINT_SYNC_INTERVAL_MS) || 60_000),
+  },
   duplicateRadiusMeters: Number(process.env.DUPLICATE_RADIUS_METERS ?? 100),
   // Comma-separated list of allowed browser origins, or '*' (dev default).
   // In production set this to your frontend URL(s).
