@@ -65,6 +65,56 @@ export const complaintsRepository = {
       prisma.complaint.update({ where: { id: complaintId }, data: { remarksFetchedAt: fetchedAt } }),
     ]),
 
+  // ── Reads for the API (scope comes in as a `where` built by the service) ──
+
+  /** One page of the list, with the customer and their building (zone) for the row. */
+  listPage: ({ where, orderBy, skip, take }) =>
+    prisma.complaint.findMany({
+      where,
+      orderBy,
+      skip,
+      take,
+      include: {
+        customer: {
+          select: {
+            id: true, name: true, username: true, mobile: true,
+            wing: { select: { id: true, name: true } },
+            building: { select: { id: true, buildingName: true, zone: { select: { id: true, name: true } } } },
+          },
+        },
+      },
+    }),
+
+  count: (where) => prisma.complaint.count({ where }),
+
+  /** `{ [status]: n }` for a filtered set — one grouped query. */
+  countByStatus: async (where) => {
+    const groups = await prisma.complaint.groupBy({ by: ['status'], where, _count: { _all: true } })
+    return Object.fromEntries(groups.map((g) => [g.status, g._count._all]))
+  },
+
+  /** The complaint types present in a set, for the filter. */
+  distinctTypes: async (where) =>
+    (await prisma.complaint.findMany({ where: { ...where, type: { not: null } }, distinct: ['type'], select: { type: true }, orderBy: { type: 'asc' } }))
+      .map((r) => r.type),
+
+  /** One complaint for its page: customer, building (with location), events newest first, remarks in order. */
+  findDetail: (id) =>
+    prisma.complaint.findUnique({
+      where: { id },
+      include: {
+        customer: {
+          select: {
+            id: true, name: true, username: true, mobile: true, buildingId: true, connState: true, connCheckedAt: true,
+            wing: { select: { id: true, name: true } },
+            building: { select: { id: true, buildingName: true, latitude: true, longitude: true, zone: { select: { id: true, name: true } } } },
+          },
+        },
+        events: { orderBy: { at: 'desc' } },
+        remarks: { orderBy: { position: 'asc' } },
+      },
+    }),
+
   getSyncState: (id) => prisma.complaintSyncState.findUnique({ where: { id } }),
 
   saveSyncState: (id, data) =>
