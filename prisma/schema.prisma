@@ -881,6 +881,7 @@ model Customer {
   createdBy        User?    @relation("CustomerCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
+  complaints       Complaint[]
 
   @@index([buildingId])
   @@index([mobile])
@@ -1509,3 +1510,112 @@ model CustomerSyncRun {
 
   @@index([zoneName, createdAt])
 }
+
+/// A customer complaint read from Synnefo (the billing admin) — later from a real complaints
+/// API (`source`). Only complaints of OUR customers are stored (owner, 26 Oct): the username must
+/// match a Customer, which gives the building and, through it, the zone that scopes reads.
+/// Kept: every open complaint + anything changed in the last 7 days (nightly cleanup).
+model Complaint {
+  id               String            @id @default(cuid())
+  /// SYNNEFO today; API later.
+  source           String            @default("SYNNEFO")
+  /// The source's complaint number, e.g. COMP26102647131347.
+  externalNo       String            @unique
+  /// Synnefo's own row id (the grid checkbox value).
+  externalId       String?
+  customerId       String
+  customer         Customer          @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  username         String
+  customerName     String?
+  /// Digits only, like Customer.mobile.
+  mobile           String?
+  flatNo           String?
+  address          String?
+  /// The source's building name (free text); the real building is customer.building.
+  buildingText     String?
+  networkZone      String?
+  operatorName     String?
+  description      String
+  /// "Internet Not Working", "Speed Issue", "Router Collection"…
+  type             String?
+  /// Where it was raised: System, IVR, WhatsApp, Client Portal…
+  channel          String?
+  assignedTo       String?
+  addedBy          String?
+  raisedAt         DateTime
+  modifiedBy       String?
+  /// The source's Modified On — drives the change-feed poll.
+  modifiedAt       DateTime
+  /// PENDING | WAITING_CUSTOMER | RESOLVED | CLOSED | UNKNOWN
+  status           String
+  /// The source's own status word, verbatim.
+  statusText       String
+  /// The source's "Pending/Closing Time" (h:m:s).
+  openFor          String?
+  remarksFetchedAt DateTime?
+  firstSeenAt      DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  events           ComplaintEvent[]
+  remarks          ComplaintRemark[]
+
+  @@index([customerId])
+  @@index([status, modifiedAt])
+  @@index([modifiedAt])
+  @@index([raisedAt])
+}
+
+/// A change the poller noticed — the app's timeline and, later, the notifications.
+model ComplaintEvent {
+  id           String    @id @default(cuid())
+  complaintId  String
+  complaint    Complaint @relation(fields: [complaintId], references: [id], onDelete: Cascade)
+  /// RAISED | STATUS_CHANGED | REASSIGNED
+  kind         String
+  fromStatus   String?
+  toStatus     String?
+  fromAssignee String?
+  toAssignee   String?
+  /// When it happened at the source (its Modified On).
+  at           DateTime
+  detectedAt   DateTime  @default(now())
+  /// Push sent (notifications come later; makes retries idempotent).
+  notifiedAt   DateTime?
+
+  @@index([complaintId, at])
+  @@index([detectedAt])
+}
+
+/// A complaint's remarks timeline as the source shows it ("Complain Register", "Close"…), in order.
+model ComplaintRemark {
+  id          String    @id @default(cuid())
+  complaintId String
+  complaint   Complaint @relation(fields: [complaintId], references: [id], onDelete: Cascade)
+  position    Int
+  kind        String
+  text        String
+  by          String?
+  at          DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@unique([complaintId, position])
+}
+
+/// The complaints poller's progress and health (one row per source, id = "synnefo").
+model ComplaintSyncState {
+  id                  String    @id
+  /// Newest source Modified On fully read — the change feed reads back to here.
+  watermark           DateTime?
+  /// OK | DEGRADED | STOPPED
+  state               String    @default("OK")
+  consecutiveFailures Int       @default(0)
+  /// Fixed text only (never HTML, cookies or row data).
+  lastError           String?
+  lastRunAt           DateTime?
+  lastOkAt            DateTime?
+  lastReconcileAt     DateTime?
+  backfilledAt        DateTime?
+  /// Complaints skipped in the last run because their customer isn't ours.
+  skippedUnmatched    Int       @default(0)
+  updatedAt           DateTime  @updatedAt
+}
+
