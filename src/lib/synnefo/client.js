@@ -1,11 +1,19 @@
 /**
  * Session-holding HTTP client for the Synnefo billing admin (a Yii 1 app with
  * no API). It logs in with the bot account, finds the customer grid, and
- * fetches one grid page at a time for a zone. Thrown errors carry fixed
- * messages only: never HTML, cookies, the CSRF token or the password.
+ * fetches one grid page at a time for a zone; it also reads the complaints
+ * grid and a complaint's remarks. Thrown errors carry fixed messages only:
+ * never HTML, cookies, the CSRF token or the password.
+ *
+ * Complaints SAFETY: complaint rows carry action links (Update, Add Remark,
+ * Force Close…) that act on a plain GET. This client only ever requests the
+ * complaints grid URL it discovered (with allow-listed filters) and the
+ * complaint-number link of a row it has just parsed — an allow-list, never a
+ * deny-list.
  */
 import { env } from '../../config/env.js'
 import { SynnefoLayoutError, SynnefoLoginError, SynnefoRequestError } from './errors.js'
+import { parseComplaintGrid, parseComplaintRemarks } from './complaints-parse.js'
 import { findLinks, isLoginPage, parseGrid, parseLoginForm } from './parse.js'
 
 const MAX_HOPS = 5
@@ -17,6 +25,18 @@ const FILTERS = [
   'users_name', 'first_name', 'mobile_no', 'email_id', 'address', 'field1', 'opname',
   'plan_act_date', 'plan_renew', 'plan_expiry', 'planId', 'zone', 'bldng', 'area', 'flatno', 'status',
 ]
+
+// Complaints grid: the only filters/sorts we may send, as Synnefo's field names.
+const COMPLAINT_FILTERS = {
+  complaintNo: 'complaint_no',
+  status: 'complaint_status',
+  raisedOn: 'complaint_date', // prefix match: '2026-10-26' or '2026-10'
+  modifiedOn: 'modified_on',
+  username: 'username',
+}
+/** Synnefo's status codes in the complaint filter. */
+export const COMPLAINT_STATUS_CODE = { PENDING: '1', RESOLVED: '2', CLOSED: '3', WAITING_CUSTOMER: '4' }
+const COMPLAINT_SORTS = { modified: 'modified_on.desc', raised: 'complaint_date.desc' }
 
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -35,6 +55,7 @@ export function createSynnefoClient({
 
   let jar = new Map()
   let gridUrl = null
+  let complaintGridUrl = null
   let dashboard = null
   let chain = Promise.resolve()
   let lastStart = null
@@ -150,6 +171,7 @@ export function createSynnefoClient({
   function reset() {
     jar = new Map()
     gridUrl = null
+    complaintGridUrl = null
     dashboard = null
   }
 
@@ -205,7 +227,98 @@ export function createSynnefoClient({
     return parseGrid(html)
   }
 
-  return { enabled, fetchZonePage, reset }
+  // ── Complaints ──────────────────────────────────────────────────────────
+
+  /** The "Manage All Complaints" page whose grid has the complaint columns. */
+  async function discoverComplaintGrid() {
+    for (const href of findLinks(dashboard ?? '', 'Manage All Complaints')) {
+      const url = new URL(href, `${base}/`).toString()
+      if (new URL(url).origin !== new URL(base).origin) continue
+      let grid
+      try {
+        grid = parseComplaintGrid(await request(url))
+      } catch (err) {
+        if (err instanceof SynnefoLayoutError) continue
+        throw err
+      }
+      if (grid) {
+        complaintGridUrl = url
+        return
+      }
+    }
+    throw new SynnefoLayoutError()
+  }
+
+  /** Builds the grid URL from allow-listed parts only; a bad name is a programming error. */
+  function complaintPageUrl(gridHref, { filters = {}, sort, page = 1 }) {
+    const url = new URL(gridHref, `${base}/`)
+    for (const [key, value] of Object.entries(filters)) {
+      if (value == null || value === '') continue
+      const field = COMPLAINT_FILTERS[key]
+      if (!field) throw new TypeError(`Unknown complaint filter: ${key}`)
+      let v = String(value)
+      if (key === 'status') {
+        v = COMPLAINT_STATUS_CODE[v]
+        if (!v) throw new TypeError('Unknown complaint status')
+      }
+      url.searchParams.append(`Complaint[${field}]`, v)
+    }
+    if (sort != null) {
+      if (!COMPLAINT_SORTS[sort]) throw new TypeError(`Unknown complaint sort: ${sort}`)
+      url.searchParams.append('Complaint_sort', COMPLAINT_SORTS[sort])
+    }
+    url.searchParams.append('Complaint_page', String(page))
+    return url.toString()
+  }
+
+  /** Logged in, complaints grid known; logs in again once if the session has expired. */
+  async function withComplaintSession(fn) {
+    if (!enabled) throw new SynnefoRequestError()
+    await ensureReady()
+    if (!complaintGridUrl) await discoverComplaintGrid()
+    const seen = epoch
+    const first = await fn()
+    if (!isLoginPage(first)) return first
+    if (epoch === seen) await establish()
+    else await ensureReady()
+    if (!complaintGridUrl) await discoverComplaintGrid()
+    const second = await fn()
+    if (isLoginPage(second)) throw new SynnefoLoginError()
+    return second
+  }
+
+  /**
+   * One page (25 rows) of the complaints grid.
+   * @param {{ filters?: { complaintNo?: string, status?: 'PENDING'|'RESOLVED'|'CLOSED'|'WAITING_CUSTOMER',
+   *   raisedOn?: string, modifiedOn?: string, username?: string }, sort?: 'modified'|'raised', page?: number }} args
+   */
+  async function fetchComplaintPage(args = {}) {
+    complaintPageUrl(`${base}/`, args) // validate before any request (or login): bad names throw TypeError
+    const html = await withComplaintSession(() => request(complaintPageUrl(complaintGridUrl, args)))
+    const grid = parseComplaintGrid(html)
+    if (!grid) throw new SynnefoLayoutError()
+    return grid
+  }
+
+  /**
+   * A complaint's remarks timeline: finds the row by complaint number, then opens THAT row's
+   * complaint-number link (read-only) — the only non-grid page this client ever requests.
+   * @returns {Promise<{ found: boolean, remarks: { kind: string, text: string, by: string, at: string, category: string }[] }>}
+   */
+  async function fetchComplaintRemarks(complaintNo) {
+    const no = String(complaintNo ?? '')
+    if (!/^COMP\d+$/.test(no)) throw new TypeError('Invalid complaint number')
+    const grid = await fetchComplaintPage({ filters: { complaintNo: no } })
+    const row = grid.rows.find((r) => r['Complaint No'] === no)
+    if (!row) return { found: false, remarks: [] }
+    if (!row.viewHref) return { found: true, remarks: [] }
+    const viewUrl = new URL(row.viewHref, `${base}/`)
+    if (viewUrl.origin !== new URL(base).origin) throw new SynnefoRequestError()
+    const html = await withComplaintSession(() => request(viewUrl.toString()))
+    return parseComplaintRemarks(html, no)
+  }
+
+  return { enabled, fetchZonePage, fetchComplaintPage, fetchComplaintRemarks, reset }
 }
 
 // One client for the process (it holds the session). Under NODE_ENV=test it is

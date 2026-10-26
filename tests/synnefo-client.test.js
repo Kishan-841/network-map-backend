@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { createSynnefoClient, getSynnefoClient, setSynnefoClientForTests } from '../src/lib/synnefo/client.js'
-import { SynnefoLoginError, SynnefoRequestError } from '../src/lib/synnefo/errors.js'
+import { SynnefoLayoutError, SynnefoLoginError, SynnefoRequestError } from '../src/lib/synnefo/errors.js'
 
 const fx = (n) => readFileSync(new URL(`./fixtures/synnefo/${n}`, import.meta.url), 'utf8')
 const BASE = 'https://synnefo.test'
@@ -160,5 +160,98 @@ describe('synnefo client', () => {
     expect(getSynnefoClient()).toBe(f)
     setSynnefoClientForTests(null)
     expect(getSynnefoClient().enabled).toBe(false)
+  })
+})
+
+describe('synnefo client — complaints', () => {
+  // After login: discover the complaints grid from the dashboard's "Manage All Complaints" link.
+  const complaintsDiscovery = () => [res(fx('complaints-grid.html'))]
+
+  it('finds the complaints grid from the menu and fetches a filtered, sorted page', async () => {
+    const { client, calls } = make([...loginSeq(), ...complaintsDiscovery(), res(fx('complaints-grid.html'))])
+    const page = await client.fetchComplaintPage({ filters: { status: 'PENDING' }, sort: 'modified', page: 2 })
+    expect(page.rows).toHaveLength(3)
+    expect(page.total).toBe(120213)
+    expect(calls.some((c) => c.url === `${BASE}/CMP-ALL`)).toBe(true)
+    const last = calls.at(-1).url
+    expect(last.startsWith(`${BASE}/CMP-ALL?`)).toBe(true)
+    expect(last).toContain('Complaint%5Bcomplaint_status%5D=1')
+    expect(last).toContain('Complaint_sort=modified_on.desc')
+    expect(last).toContain('Complaint_page=2')
+  })
+
+  it('maps every allowed filter to its Synnefo field', async () => {
+    const { client, calls } = make([...loginSeq(), ...complaintsDiscovery(), res(fx('complaints-grid.html'))])
+    await client.fetchComplaintPage({
+      filters: { complaintNo: 'COMP1', status: 'WAITING_CUSTOMER', raisedOn: '2026-10-26', modifiedOn: '2026-10', username: 'u1' },
+    })
+    const last = calls.at(-1).url
+    for (const part of [
+      'Complaint%5Bcomplaint_no%5D=COMP1',
+      'Complaint%5Bcomplaint_status%5D=4',
+      'Complaint%5Bcomplaint_date%5D=2026-10-26',
+      'Complaint%5Bmodified_on%5D=2026-10',
+      'Complaint%5Busername%5D=u1',
+    ]) expect(last).toContain(part)
+  })
+
+  it('refuses an unknown filter, sort or status before making any request', async () => {
+    const { client, calls } = make([])
+    await expect(client.fetchComplaintPage({ filters: { zone_name: 'X' } })).rejects.toBeInstanceOf(TypeError)
+    await expect(client.fetchComplaintPage({ sort: 'complaint_desc' })).rejects.toBeInstanceOf(TypeError)
+    await expect(client.fetchComplaintPage({ filters: { status: 'DELETED' } })).rejects.toBeInstanceOf(TypeError)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('reuses the discovered complaints grid for the next page', async () => {
+    const { client, calls } = make([...loginSeq(), ...complaintsDiscovery(), res(fx('complaints-grid.html')), res(fx('complaints-grid.html'))])
+    await client.fetchComplaintPage({ page: 1 })
+    const before = calls.length
+    await client.fetchComplaintPage({ page: 2 })
+    expect(calls.length - before).toBe(1)
+  })
+
+  it('fetches remarks through the complaint-number link and never touches an action link', async () => {
+    const { client, calls } = make([
+      ...loginSeq(), ...complaintsDiscovery(),
+      res(fx('complaints-grid.html')), // grid filtered by complaint no
+      res(fx('complaint-view.html')),
+    ])
+    const r = await client.fetchComplaintRemarks('COMP26102600000001')
+    expect(r.found).toBe(true)
+    expect(r.remarks[0].kind).toBe('Complain Register')
+    const urls = calls.map((c) => c.url)
+    expect(urls.at(-2)).toContain('Complaint%5Bcomplaint_no%5D=COMP26102600000001')
+    expect(urls.at(-1)).toBe(`${BASE}/VIEW-COMP26102600000001`)
+    expect(urls.some((u) => /OP-|H-|FORCECLOSE|CLOSE|RESOLVE|UPDATE|REMARK|PDF/.test(u))).toBe(false)
+  })
+
+  it('reports not found without opening any page when the complaint is not in the grid', async () => {
+    const { client, calls } = make([...loginSeq(), ...complaintsDiscovery(), res(fx('complaints-grid-empty.html'))])
+    expect(await client.fetchComplaintRemarks('COMP00000000000000')).toEqual({ found: false, remarks: [] })
+    expect(calls.at(-1).url).toContain('Complaint%5Bcomplaint_no%5D=COMP00000000000000')
+  })
+
+  it('relogs once when the complaints page returns the login page', async () => {
+    const { client, calls } = make([
+      ...loginSeq(), ...complaintsDiscovery(), res(fx('login.html')),
+      ...loginSeq(), ...complaintsDiscovery(), res(fx('complaints-grid.html')),
+    ])
+    const page = await client.fetchComplaintPage({ page: 1 })
+    expect(page.rows).toHaveLength(3)
+    expect(calls.filter((c) => c.method === 'POST').length).toBe(2)
+  })
+
+  it('throws a layout error when no menu link leads to a complaints grid', async () => {
+    const dash = fx('dashboard.html').replaceAll('/CMP-ALL', '/NOT-COMPLAINTS')
+    const { client } = make([
+      res(fx('login.html'), { cookie: 'PHPSESSID=abc123; path=/' }),
+      res('', { status: 302, location: '/dash' }),
+      res(dash),
+      res(fx('grid-other-layout.html')),
+      res(fx('grid-page1.html')),
+      res(fx('grid-page1.html')), // /NOT-COMPLAINTS: a customer grid, not complaints
+    ])
+    await expect(client.fetchComplaintPage({ page: 1 })).rejects.toBeInstanceOf(SynnefoLayoutError)
   })
 })

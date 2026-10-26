@@ -19,11 +19,12 @@ function decode(text) {
 }
 
 /** Tags stripped, entities decoded, whitespace collapsed, trimmed. */
-function cleanText(html) {
+export function cleanText(html) {
   return decode(html.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim()
 }
 
-function attr(tag, name) {
+/** One attribute's decoded value from a tag string, or null. */
+export function attr(tag, name) {
   const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag)
   return m ? decode(m[1] ?? m[2] ?? m[3] ?? '') : null
 }
