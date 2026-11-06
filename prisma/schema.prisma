@@ -380,7 +380,14 @@ model Fiber {
   segments   FiberSegment[]
   fedBy      SplitterOutput? @relation("SplitterOutputFiber")
   feeds      Splitter[]      @relation("SplitterInput")
+  /// The box its points cover — for GET /fibers?bbox= (spec 2026-11-06 fibres-by-area).
+  /// Null when the fibre has no points. Kept current by fiberRepository.refreshBox.
+  minLat     Float?
+  maxLat     Float?
+  minLng     Float?
+  maxLng     Float?
   @@unique([oltId, ponPort])                    // one fiber per PON port
+  @@index([minLat, maxLat, minLng, maxLng])
 }
 
 model FiberPoint {

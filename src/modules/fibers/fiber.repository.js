@@ -63,6 +63,22 @@ export const fiberRepository = {
     for (const s of segments) {
       await tx.fiberSegment.create({ data: { fiberId, sequence: s.sequence, fromPointId: created[s.fromIndex].id, toPointId: created[s.toIndex].id, mapMeters: s.mapMeters, fiberLaidMeters: s.fiberLaidMeters ?? null, isCut: s.isCut ?? false, cutAt: s.cutAt ?? null, cutNote: s.cutNote ?? null } })
     }
+    await fiberRepository.refreshBox(fiberId, tx)
+  },
+  /**
+   * Store the box this fibre's points cover (null when it has none) — what
+   * GET /fibers?bbox= intersects. Called after every write of its points.
+   */
+  async refreshBox(fiberId, tx = prisma) {
+    const { _min: min, _max: max } = await tx.fiberPoint.aggregate({
+      where: { fiberId },
+      _min: { latitude: true, longitude: true },
+      _max: { latitude: true, longitude: true },
+    })
+    await tx.fiber.update({
+      where: { id: fiberId },
+      data: { minLat: min.latitude, maxLat: max.latitude, minLng: min.longitude, maxLng: max.longitude },
+    })
   },
   findSegment: (fiberId, segmentId) => prisma.fiberSegment.findFirst({ where: { id: segmentId, fiberId } }),
   updateSegment: (id, data) => prisma.fiberSegment.update({ where: { id }, data }),
@@ -79,11 +95,18 @@ export const fiberRepository = {
   fedBy: (fiberId) => prisma.fiber.findUnique({ where: { id: fiberId }, select: { fedBy: FIBER_INCLUDE.fedBy } }).then((r) => r?.fedBy ?? null),
 }
 
+async function movePointsAndRefreshBoxes(where, pos) {
+  const { count } = await prisma.fiberPoint.updateMany({ where, data: pos })
+  const fiberIds = [...new Set((await prisma.fiberPoint.findMany({ where, select: { fiberId: true } })).map((p) => p.fiberId))]
+  for (const fiberId of fiberIds) await fiberRepository.refreshBox(fiberId)
+  return count
+}
+
 export const fiberPointRepository = {
-  updatePositionForPop: (popId, pos) =>
-    prisma.fiberPoint.updateMany({ where: { popId }, data: pos }).then((r) => r.count),
-  updatePositionForClosure: (closureId, pos) =>
-    prisma.fiberPoint.updateMany({ where: { closureId }, data: pos }).then((r) => r.count),
+  // Moving a POP / closure moves the points of every fibre on it — and so
+  // those fibres' boxes (GET /fibers?bbox=).
+  updatePositionForPop: (popId, pos) => movePointsAndRefreshBoxes({ popId }, pos),
+  updatePositionForClosure: (closureId, pos) => movePointsAndRefreshBoxes({ closureId }, pos),
   /** After an entity moved: recompute mapMeters of every segment on every fiber that touches it. */
   async recomputeSegmentsTouching(where) {
     const fiberIds = [...new Set((await prisma.fiberPoint.findMany({ where, select: { fiberId: true } })).map((p) => p.fiberId))]
