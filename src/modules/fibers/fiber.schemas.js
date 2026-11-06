@@ -101,3 +101,30 @@ export const updateFiberSchema = fiberFields.partial()
 export const segmentLaidSchema = z.object({ fiberLaidMeters: num(z.number().min(0).nullable()) })
 
 export const cutSchema = z.object({ segmentId: z.string(), note: z.string().trim().max(300).nullish() })
+
+/**
+ * GET /fibers options (spec 2026-11-06 fibres-by-area). One of:
+ *   ?bbox=west,south,east,north  → fibres whose box intersects it
+ *   ?zoneId=<id>                 → that zone's fibres
+ *   ?search=<text>&limit=1..50   → slim rows by name or zone name ('' = newest first)
+ * none → the whole list, as before. Returns null when the query is malformed.
+ */
+export function parseFiberListQuery(query = {}) {
+  if (query.search !== undefined) {
+    const limit = query.limit === undefined ? 50 : Number(query.limit)
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) return null
+    return { search: String(query.search).trim(), limit }
+  }
+  if (query.bbox !== undefined) {
+    const parts = String(query.bbox).split(',').map((v) => (v.trim() === '' ? NaN : Number(v)))
+    if (parts.length !== 4 || !parts.every(Number.isFinite)) return null
+    const [west, south, east, north] = parts
+    if (west > east || south > north) return null
+    return { bbox: { west, south, east, north } }
+  }
+  if (query.zoneId !== undefined) {
+    const zoneId = String(query.zoneId).trim()
+    return zoneId ? { zoneId } : null
+  }
+  return {}
+}

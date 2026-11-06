@@ -341,8 +341,22 @@ export function createFiberService(deps) {
   return {
     getFiber,
 
-    async listFibers(actor) {
-      return Promise.all((await fiberRepository.list(zoneScope(actor))).map(async (f) => listFiber(shapeFiber(await signImages(f)))))
+    /**
+     * The fibre list, or part of it (spec 2026-11-06 fibres-by-area):
+     * `{ bbox }` fibres whose box intersects the area, `{ zoneId }` one zone,
+     * `{ search, limit }` slim rows for the editor's "Edit another". The
+     * reader's scope is always the LAST condition, so no option can widen it.
+     */
+    async listFibers(actor, { bbox, zoneId, search, limit } = {}) {
+      const scope = zoneScope(actor)
+      if (search !== undefined) return fiberRepository.search(search, limit, scope)
+      const filter = bbox
+        ? { minLat: { lte: bbox.north }, maxLat: { gte: bbox.south }, minLng: { lte: bbox.east }, maxLng: { gte: bbox.west } }
+        : zoneId
+          ? { zoneId }
+          : null
+      const where = filter ? { AND: [filter, scope] } : scope
+      return Promise.all((await fiberRepository.list(where)).map(async (f) => listFiber(shapeFiber(await signImages(f)))))
     },
 
     async createFiber(data, actor) {

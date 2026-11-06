@@ -30,6 +30,29 @@ export const FIBER_LIST_INCLUDE = {
 
 export const fiberRepository = {
   list: (where = {}) => prisma.fiber.findMany({ where, orderBy: { name: 'asc' }, include: FIBER_LIST_INCLUDE }),
+  /**
+   * Slim rows for "Edit another": name or zone name contains `text`
+   * (case-insensitive), by name; empty text = most recently changed first
+   * (the editor's "where did someone last draw" fallback). `scope` last.
+   */
+  async search(text, limit, scope) {
+    const match = text
+      ? { OR: [{ name: { contains: text, mode: 'insensitive' } }, { zone: { name: { contains: text, mode: 'insensitive' } } }] }
+      : {}
+    const rows = await prisma.fiber.findMany({
+      where: { AND: [match, scope] },
+      orderBy: text ? { name: 'asc' } : { updatedAt: 'desc' },
+      take: limit,
+      select: {
+        id: true,
+        name: true,
+        coreCount: true,
+        zone: { select: { id: true, name: true } },
+        points: { orderBy: { sequence: 'asc' }, take: 1, select: { latitude: true, longitude: true } },
+      },
+    })
+    return rows.map(({ points, ...row }) => ({ ...row, start: points[0] ?? null }))
+  },
   findById: (id, tx = prisma) => tx.fiber.findUnique({ where: { id }, include: FIBER_INCLUDE }),
   /** The same read, but only if the scope lets this reader have it. */
   findVisible: (id, where = {}) => prisma.fiber.findFirst({ where: { id, ...where }, include: FIBER_INCLUDE }),
