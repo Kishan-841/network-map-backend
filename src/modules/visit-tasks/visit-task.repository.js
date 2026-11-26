@@ -71,6 +71,22 @@ export const visitTaskRepository = {
       orderBy: { buildingName: 'asc' },
     }),
 
+  /** One day's tasks for the sales page's day plan: the building's home pass rides along. */
+  dayPlanTasks: ({ assigneeIds, day }) =>
+    prisma.visitTask.findMany({
+      where: { assigneeId: { in: assigneeIds }, taskDate: dateOnly(day) },
+      select: {
+        id: true, assigneeId: true, buildingId: true, taskDate: true, startTime: true, endTime: true,
+        building: {
+          select: {
+            id: true, buildingName: true, formattedAddress: true, details: { select: { homePass: true } },
+            zone: { select: { id: true, name: true, city: true, operator: { select: { id: true, name: true } } } },
+          },
+        },
+      },
+      orderBy: [{ startTime: 'asc' }],
+    }),
+
   tasksInRange: ({ assigneeIds, from, to }) =>
     prisma.visitTask.findMany({
       where: {
@@ -84,6 +100,9 @@ export const visitTaskRepository = {
   // The visits that count for these people's tasks: their own plus those they
   // were a companion on (lib/visit-matching.js), in visitedAt order.
   visitsInRange: ({ userIds, from, to }) => visitsForMatching(prisma, { userIds, from, to }),
+
+  /** Buildings these people hold right now (ACTIVE assignments). */
+  countHeld: (userIds) => prisma.buildingAssignment.count({ where: { status: 'ACTIVE', assignedToId: { in: userIds } } }),
 
   findTask: (id) => prisma.visitTask.findUnique({ where: { id }, include: taskInclude }),
   createTask: (data) => prisma.visitTask.create({ data, include: taskInclude }),

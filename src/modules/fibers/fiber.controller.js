@@ -1,9 +1,13 @@
 import { fiberService } from './fiber.service.js'
+import { parseFiberListQuery } from './fiber.schemas.js'
+import { ApiError } from '../../lib/api-error.js'
 
 export const fiberController = {
   async list(req, res, next) {
     try {
-      res.json({ success: true, data: await fiberService.listFibers(req.user) })
+      const options = parseFiberListQuery(req.query)
+      if (!options) throw ApiError.badRequest('Invalid fiber list query')
+      res.json({ success: true, data: await fiberService.listFibers(req.user, options) })
     } catch (err) {
       next(err)
     }

@@ -479,8 +479,79 @@ export function createVisitTaskService({ repo, scope }) {
     await repo.assignBuilding({ buildingId: building.id, assigneeId: who.id, actorId: actor.id, allowedHolderIds: mine ?? undefined, now })
   }
 
+  /**
+   * The sales page's day plan (specs 2026-11-24-sales-today-cards + -sales-day-plan):
+   * one IST day's plan rows with live status (matchDay — the calendar's rule), the
+   * counts above them, the buildings held now (kept for the old web during a
+   * deploy) and who made their OWN check-in that day. People = the actor's active
+   * TLs + executives; `userId` narrows to one of them (else 404).
+   */
+  async function todaySummary({ userId, date: wanted } = {}, actor, now = new Date()) {
+    const date = wanted ?? istToday(now)
+    let people = await scope.assignees(actor)
+    if (userId) {
+      people = people.filter((u) => u.id === userId)
+      if (!people.length) throw ApiError.notFound('Not found')
+    }
+    const ids = people.map((u) => u.id)
+    const out = { date, planned: 0, done: 0, notVisited: 0, held: 0, checkedIn: 0, users: ids.length, user: null, rows: [], people: [] }
+    if (!ids.length) return out
+    const [tasks, visits, held] = await Promise.all([
+      repo.dayPlanTasks({ assigneeIds: ids, day: date }),
+      repo.visitsInRange({ userIds: ids, from: new Date(`${date}T00:00:00+05:30`), to: new Date(`${addDays(date, 1)}T00:00:00+05:30`) }),
+      repo.countHeld(ids),
+    ])
+    const first = new Map() // userId -> their first own check-in that day
+    for (const v of visits) if (!v.viaCompanion && !first.has(v.userId)) first.set(v.userId, v.visitedAt)
+    const group = (list, key) => {
+      const map = new Map()
+      for (const r of list) {
+        if (!map.has(r[key])) map.set(r[key], [])
+        map.get(r[key]).push(r)
+      }
+      return map
+    }
+    const visitsOf = group(visits, 'userId')
+    const tasksOf = group(tasks, 'assigneeId')
+    // people come name-sorted, so rows read person by person, earliest window first.
+    for (const person of people) {
+      const mine = (tasksOf.get(person.id) ?? []).map((t) => ({ ...t, taskDate: dayOf(t.taskDate) }))
+      if (!mine.length) continue
+      for (const t of matchDay({ tasks: mine, visits: visitsOf.get(person.id) ?? [], now }).tasks) {
+        const visited = t.status === 'VISITED' || t.status === 'VISITED_OUTSIDE'
+        if (visited) out.done += 1
+        out.rows.push({
+          id: t.id, taskDate: t.taskDate, startTime: t.startTime, endTime: t.endTime, status: t.status,
+          visit: t.visit && {
+            id: t.visit.id, visitedAt: t.visit.visitedAt, checkOutAt: t.visit.checkOutAt ?? null,
+            byName: t.visit.byName ?? null, viaCompanion: Boolean(t.visit.viaCompanion),
+          },
+          building: {
+            id: t.building.id, buildingName: t.building.buildingName, formattedAddress: t.building.formattedAddress,
+            homePass: t.building.details?.homePass ?? null,
+            zone: t.building.zone
+              ? { id: t.building.zone.id, name: t.building.zone.name, city: t.building.zone.city, operator: t.building.zone.operator ?? null }
+              : null,
+          },
+          assignee: { id: person.id, name: person.name, role: person.role },
+        })
+      }
+    }
+    out.planned = out.rows.length
+    out.notVisited = out.planned - out.done
+    out.held = held
+    out.checkedIn = first.size
+    out.people = people.map((u) => ({ id: u.id, name: u.name, role: u.role, firstCheckInAt: first.get(u.id) ?? null }))
+    if (userId) {
+      const u = people[0]
+      out.user = { id: u.id, name: u.name, role: u.role, firstCheckInAt: first.get(u.id) ?? null }
+    }
+    return out
+  }
+
   return {
     listTasks,
+    todaySummary,
 
     /** Add one task; an executive who doesn't hold the building is given it. */
     async createTask(body, actor, now = new Date()) {

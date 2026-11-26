@@ -15,6 +15,7 @@ import { popRepository } from '../pops/pop.repository.js'
 import { buildingRepository } from '../buildings/building.repository.js'
 import { userRepository } from '../users/user.repository.js'
 import { zoneRepository } from '../zones/zone.repository.js'
+import { cableWrites } from '../closures/closure-cables.js'
 
 const RATIO_LABEL = { R1_2: '1:2', R1_4: '1:4', R1_6: '1:6', R1_8: '1:8', R1_16: '1:16' }
 
@@ -154,6 +155,7 @@ export function createFiberService(deps) {
                 tubeCount: p.newClosure.tubeCount ?? null,
                 inCoreCount: p.newClosure.inCoreCount ?? null,
                 outCoreCount: p.newClosure.outCoreCount ?? null,
+                ...(p.newClosure.cables ? { cables: cableWrites(p.newClosure.cables, 'create') } : {}),
                 // Same rule as the closure form: our own uploads, stored canonical.
                 ...closureImagesOf(p.newClosure.images),
                 createdById: owner,
@@ -339,8 +341,22 @@ export function createFiberService(deps) {
   return {
     getFiber,
 
-    async listFibers(actor) {
-      return Promise.all((await fiberRepository.list(zoneScope(actor))).map(async (f) => listFiber(shapeFiber(await signImages(f)))))
+    /**
+     * The fibre list, or part of it (spec 2026-11-06 fibres-by-area):
+     * `{ bbox }` fibres whose box intersects the area, `{ zoneId }` one zone,
+     * `{ search, limit }` slim rows for the editor's "Edit another". The
+     * reader's scope is always the LAST condition, so no option can widen it.
+     */
+    async listFibers(actor, { bbox, zoneId, search, limit } = {}) {
+      const scope = zoneScope(actor)
+      if (search !== undefined) return fiberRepository.search(search, limit, scope)
+      const filter = bbox
+        ? { minLat: { lte: bbox.north }, maxLat: { gte: bbox.south }, minLng: { lte: bbox.east }, maxLng: { gte: bbox.west } }
+        : zoneId
+          ? { zoneId }
+          : null
+      const where = filter ? { AND: [filter, scope] } : scope
+      return Promise.all((await fiberRepository.list(where)).map(async (f) => listFiber(shapeFiber(await signImages(f)))))
     },
 
     async createFiber(data, actor) {
