@@ -25,6 +25,7 @@ import { visitTaskRoutes } from './modules/visit-tasks/visit-task.routes.js'
 import { closureRoutes } from './modules/closures/closure.routes.js'
 import { splitterRoutes } from './modules/closures/splitter.routes.js'
 import { fiberRoutes } from './modules/fibers/fiber.routes.js'
+import { fiberTileRoutes } from './modules/fiber-tiles/fiber-tiles.routes.js'
 import { appVersionRoutes, appReleaseRoutes } from './modules/app-releases/app-release.routes.js'
 import { partnerAuthRoutes } from './modules/partner-auth/partner-auth.routes.js'
 import { inviteRoutes } from './modules/partner-invites/invite.routes.js'
@@ -129,6 +130,8 @@ export function createApp() {
   app.use('/api/v1/closures', closureRoutes)
   app.use('/api/v1/splitters', splitterRoutes)
   app.use('/api/v1/fibers', fiberRoutes)
+  // Staff-app fibre map tiles (PNG; tiles-only token in the URL — spec 2026-11-26).
+  app.use('/api/v1/fiber-tiles', fiberTileRoutes)
 
   app.use(errorHandler)
   return app
