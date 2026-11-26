@@ -29,7 +29,8 @@ fiberTileRoutes.get('/:z/:x/:y.png', async (req, res, next) => {
     if (!(t.x < 2 ** t.z && t.y < 2 ** t.z)) throw ApiError.badRequest('No such tile')
     const cores = parseCores(String(req.query.cores ?? 'all'))
     if (cores === undefined) throw ApiError.badRequest('Unknown core count')
-    const png = await renderTile(actor, { t, cores, version: String(req.query.v ?? '') })
+    // `v` is only for the URL (a new one after an edit); the server uses its own version.
+    const png = await renderTile(actor, { t, cores })
     // The URL changes with the network version (and the token), so a tile never changes.
     res.set('Cache-Control', 'private, max-age=86400, immutable').type('png').send(png)
   } catch (err) {

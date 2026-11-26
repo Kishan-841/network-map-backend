@@ -5,7 +5,7 @@ import { createApp } from '../src/app.js'
 import { env } from '../src/config/env.js'
 import { prisma } from '../src/lib/prisma.js'
 import { fiberRepository } from '../src/modules/fibers/fiber.repository.js'
-import { tileFibers } from '../src/modules/fiber-tiles/fiber-tiles.service.js'
+import { tileCacheStats, tileFibers } from '../src/modules/fiber-tiles/fiber-tiles.service.js'
 
 // Fibre map tiles (spec docs/superpowers/specs/2026-11-26-fibre-tiles-design.md).
 const STAMP = Date.now()
@@ -112,6 +112,17 @@ describe('GET /fiber-tiles/:z/:x/:y.png', () => {
     const empty = await request(app).get(tileUrl(token, { x: T.x + 40 }))
     expect(empty.status).toBe(200)
     expect(full.body.length).toBeGreaterThan(empty.body.length)
+  })
+})
+
+describe('the URL version cannot grow the cache (security review 26 Nov)', () => {
+  it('the same tile with made-up v values is ONE cache entry', async () => {
+    const { token } = await session('test-admin')
+    const url = (v) => `/api/v1/fiber-tiles/${T.z}/${T.x}/${T.y}.png?token=${encodeURIComponent(token)}&v=${v}&cores=all`
+    await request(app).get(url('first'))
+    const before = tileCacheStats().entries
+    for (const v of ['x1', 'x2', 'x3', 'x4']) expect((await request(app).get(url(v))).status).toBe(200)
+    expect(tileCacheStats().entries).toBe(before)
   })
 })
 
