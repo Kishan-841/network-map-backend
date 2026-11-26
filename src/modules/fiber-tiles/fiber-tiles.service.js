@@ -6,6 +6,7 @@ import { prisma } from '../../lib/prisma.js'
 import { isAdmin, zoneScope } from '../../lib/visibility.js'
 import { userRepository } from '../users/user.repository.js'
 import { LINE_PX, TILE_PX, tileBounds, tileSvg } from './tile-geometry.js'
+import { TileCache } from './tile-cache.js'
 
 /**
  * Fibre map tiles for the staff app (spec docs/superpowers/specs/2026-11-26-fibre-tiles-design.md).
@@ -74,24 +75,32 @@ const toPng = async (svg) => (await renderAsync(svg, { fitTo: { mode: 'original'
 let EMPTY_PNG
 const emptyPng = async () => (EMPTY_PNG ??= await toPng(tileSvg([], { z: 0, x: 0, y: 0 })))
 
-/** Rendered tiles, newest last. Keyed by everything that changes a tile, so a hit is always right. */
-const CACHE_MAX = 1500
-const cache = new Map()
+/**
+ * Rendered tiles. Keyed by the SERVER's network version, never the URL's `v` (that is only
+ * there to change the URL after an edit): a client inventing `v` values gets the same
+ * cache entry, not a new render (security review, 26 Nov). Bounded by count and bytes.
+ */
+const cache = new TileCache({ maxEntries: 1500, maxBytes: 64 * 1024 * 1024 })
 const scopeKey = (actor) => (isAdmin(actor) ? 'admin' : `${actor.id}:${[...actor.zoneIds].sort().join(',')}`)
 
-export async function renderTile(actor, { t, cores, version }) {
-  const key = `${scopeKey(actor)}|${version}|${cores ? cores.join('-') : 'all'}|${t.z}/${t.x}/${t.y}`
+/** The network version, re-read at most every 5 s (not one aggregate query per tile). */
+const VERSION_TTL_MS = 5000
+let versionMemo = { at: 0, value: null }
+async function currentVersion() {
+  if (Date.now() - versionMemo.at > VERSION_TTL_MS) versionMemo = { at: Date.now(), value: await networkVersion() }
+  return versionMemo.value
+}
+
+export const tileCacheStats = () => ({ entries: cache.size, bytes: cache.bytes })
+
+export async function renderTile(actor, { t, cores }) {
+  const key = `${scopeKey(actor)}|${await currentVersion()}|${cores ? cores.join('-') : 'all'}|${t.z}/${t.x}/${t.y}`
   const hit = cache.get(key)
-  if (hit) {
-    cache.delete(key)
-    cache.set(key, hit)
-    return hit
-  }
+  if (hit) return hit
   const fibers = await tileFibers(actor, t, cores)
   const png = fibers.length
     ? await toPng(tileSvg(fibers.map((f) => ({ coreCount: f.coreCount, points: f.points.map((p) => [p.latitude, p.longitude]) })), t))
     : await emptyPng()
   cache.set(key, png)
-  if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value)
   return png
 }
