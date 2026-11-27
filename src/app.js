@@ -30,6 +30,7 @@ import { fiberRoutes } from './modules/fibers/fiber.routes.js'
 import { fiberTileRoutes } from './modules/fiber-tiles/fiber-tiles.routes.js'
 import { attendanceRoutes } from './modules/attendance/attendance.routes.js'
 import { popMaintenanceRoutes } from './modules/pop-maintenance/pop-maintenance.routes.js'
+import { fiberCutRoutes } from './modules/fiber-cuts/fiber-cuts.routes.js'
 import { appVersionRoutes, appReleaseRoutes } from './modules/app-releases/app-release.routes.js'
 import { partnerAuthRoutes } from './modules/partner-auth/partner-auth.routes.js'
 import { inviteRoutes } from './modules/partner-invites/invite.routes.js'
@@ -142,6 +143,8 @@ export function createApp() {
   app.use('/api/v1/attendance', attendanceRoutes)
   // Monthly POP maintenance photos + admin approval (spec 2026-11-27-technicians-03).
   app.use('/api/v1/pop-maintenance', popMaintenanceRoutes)
+  // Fibre cut reports: before -> admin approval -> after (spec 2026-11-27-technicians-04).
+  app.use('/api/v1/fibre-cuts', fiberCutRoutes)
 
   app.use(errorHandler)
   return app
