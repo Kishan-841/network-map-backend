@@ -10,6 +10,8 @@ import { attendanceRepository } from './attendance.repository.js'
  * admin everyone. Someone outside your scope answers 404, like every scoped read.
  */
 const ROLES = [...ATTENDANCE_ROLES]
+/** Storage folder for selfies: attendance/<userId>/YYYY/MM/<uuid>.jpg */
+export const SELFIE_PREFIX = 'attendance'
 const MARKERS = new Set(['ADMIN', 'AREA_HEAD', 'TEAM_LEADER'])
 
 /** Prisma `where` for the people an actor may see besides themselves; null = nobody. */
@@ -53,9 +55,13 @@ const dayKey = (date) => date.toISOString().slice(0, 10)
 
 export function createAttendanceService({ repo = attendanceRepository, storage = getStorageProvider(), now = () => new Date() } = {}) {
   const sign = async (url) => (url && storage?.readUrl ? storage.readUrl(url) : url)
-  // Only our own uploads, stored in their permanent form.
-  const ownPhoto = (url) => {
-    if (!storage?.keyFromUrl?.(url)) throw ApiError.badRequest('The selfie must be taken in the app')
+  // A selfie must be THIS person's attendance upload (POST /attendance/selfie files it
+  // under attendance/<userId>/). Any other file in our storage — someone's cheque photo,
+  // another person's selfie — is refused, so the 2-month sweep can only ever delete
+  // attendance selfies (security review, 27 Nov 2026).
+  const ownPhoto = (actor, url) => {
+    const key = storage?.keyFromUrl?.(url)
+    if (!key || !key.startsWith(`${SELFIE_PREFIX}/${actor.id}/`)) throw ApiError.badRequest('The selfie must be taken in the app')
     return storage.canonicalUrl ? storage.canonicalUrl(url) : url
   }
 
@@ -113,13 +119,22 @@ export function createAttendanceService({ repo = attendanceRepository, storage =
       }
     },
 
+    /** Save a selfie under the person's own attendance folder. */
+    async saveSelfie(actor, file) {
+      if (!ATTENDANCE_ROLES.has(actor.role)) throw ApiError.forbidden('Your role does not record attendance')
+      if (!file) throw ApiError.badRequest('No photo (field name: file)')
+      const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[file.mimetype]
+      const { url } = await storage.save({ buffer: file.buffer, extension: ext, contentType: file.mimetype, prefix: `${SELFIE_PREFIX}/${actor.id}` })
+      return { url, previewUrl: await sign(url) }
+    },
+
     async start(actor, { photoUrl, latitude, longitude }) {
       if (!ATTENDANCE_ROLES.has(actor.role)) throw ApiError.forbidden('Your role does not record attendance')
       const t = now()
       const day = istDay(t)
       const existing = await repo.findDay(actor.id, day)
       if (existing?.startedAt) throw ApiError.conflict('Your day has already started')
-      return repo.start(actor.id, day, { startedAt: t, startLat: latitude, startLng: longitude, startPhotoUrl: ownPhoto(photoUrl) })
+      return repo.start(actor.id, day, { startedAt: t, startLat: latitude, startLng: longitude, startPhotoUrl: ownPhoto(actor, photoUrl) })
     },
 
     async end(actor, { photoUrl, latitude, longitude }) {
@@ -128,7 +143,7 @@ export function createAttendanceService({ repo = attendanceRepository, storage =
       const existing = await repo.findDay(actor.id, istDay(t))
       if (!existing?.startedAt) throw ApiError.badRequest('Start your day first')
       if (existing.endedAt) throw ApiError.conflict('Your day has already ended')
-      return repo.end(existing.id, { endedAt: t, endLat: latitude, endLng: longitude, endPhotoUrl: ownPhoto(photoUrl) })
+      return repo.end(existing.id, { endedAt: t, endLat: latitude, endLng: longitude, endPhotoUrl: ownPhoto(actor, photoUrl) })
     },
 
     async calendar(actor, { userId, month }) {
@@ -197,7 +212,8 @@ export function createAttendanceService({ repo = attendanceRepository, storage =
       for (const row of rows) {
         for (const url of [row.startPhotoUrl, row.endPhotoUrl]) {
           const key = url && storage?.keyFromUrl?.(url)
-          if (key) {
+          // Only attendance selfies are ever deleted; any other link is just dropped.
+          if (key && key.startsWith(`${SELFIE_PREFIX}/`)) {
             await storage.delete({ key }).catch(() => {})
             files += 1
           }

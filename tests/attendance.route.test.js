@@ -14,8 +14,9 @@ const IDS = {
 }
 const as = (id) => ['Authorization', `Bearer ${jwt.sign({ sub: id }, env.jwtSecret, { audience: 'staff', expiresIn: '1h' })}`]
 // A link to one of OUR uploads (whichever storage driver the dev env uses).
-const ours = (k) => (env.storageDriver === 'r2' ? `${env.r2.publicUrl}/${S}/${k}.jpg` : `${env.appUrl}/uploads/${S}/${k}.jpg`)
-const proof = (k) => ({ latitude: 18.52, longitude: 73.85, photoUrl: ours(k) })
+const base = () => (env.storageDriver === 'r2' ? env.r2.publicUrl : `${env.appUrl}/uploads`)
+const ours = (k, owner = IDS.se) => `${base()}/attendance/${owner}/2026/11/${k}.jpg`
+const proof = (k, owner) => ({ latitude: 18.52, longitude: 73.85, photoUrl: ours(k, owner) })
 const PAST = '2026-11-02' // a Monday
 const MONTH = '2026-11'
 // The weekly-off setting is one shared row: keep whatever the dev DB had and put it back.
@@ -60,6 +61,17 @@ describe('Start / End day', () => {
     const t = as(IDS.se)
     expect((await request(app).post('/api/v1/attendance/start').set(...t).send({ photoUrl: ours('x') })).status).toBe(400)
     expect((await request(app).post('/api/v1/attendance/start').set(...t).send({ ...proof('x'), photoUrl: 'https://evil.example/x.jpg' })).status).toBe(400)
+  })
+  it('a selfie must be YOUR attendance upload — not any file in our storage (security review)', async () => {
+    const t = as(IDS.se)
+    const someoneElse = proof('x', IDS.tech)
+    expect((await request(app).post('/api/v1/attendance/start').set(...t).send(someoneElse)).status).toBe(400)
+    const otherUpload = { ...proof('x'), photoUrl: `${base()}/2026/11/cheque.jpg` }
+    expect((await request(app).post('/api/v1/attendance/start').set(...t).send(otherUpload)).status).toBe(400)
+  })
+  it('the selfie upload route needs an attendance role and a file', async () => {
+    expect((await request(app).post('/api/v1/attendance/selfie').set(...as(IDS.admin))).status).toBe(403)
+    expect((await request(app).post('/api/v1/attendance/selfie').set(...as(IDS.se))).status).toBe(400)
   })
   it("can't end before starting", async () => {
     expect((await request(app).post('/api/v1/attendance/end').set(...as(IDS.se)).send(proof('e'))).status).toBe(400)

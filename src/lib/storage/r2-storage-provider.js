@@ -19,8 +19,10 @@ export function createR2StorageProvider({ client, bucket, publicBaseUrl }) {
   const keyOf = (url) => keyFromPublicUrl(url, publicBaseUrl) ?? keyFromSignedUrl(url, bucket)
 
   return {
-    async save({ buffer, extension, contentType }) {
-      const key = buildObjectKey(extension)
+    // `prefix` files an object under its own folder (e.g. attendance/<userId>) so a
+    // feature can later prove which uploads are its own and delete only those.
+    async save({ buffer, extension, contentType, prefix }) {
+      const key = prefix ? `${prefix}/${buildObjectKey(extension)}` : buildObjectKey(extension)
       await client.send(
         new PutObjectCommand({
           Bucket: bucket,

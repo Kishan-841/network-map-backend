@@ -1,4 +1,7 @@
 import { Router } from 'express'
+import multer from 'multer'
+import { ApiError } from '../../lib/api-error.js'
+import { uploadLimiter } from '../../middleware/rate-limit.js'
 import { requireAuth, requireRole } from '../../middleware/auth.js'
 import { validateBody, validateQuery } from '../../middleware/validate.js'
 import { audit } from '../system-logs/audit.js'
@@ -16,6 +19,15 @@ const wrap = (fn, status = 200) => async (req, res, next) => {
     next(err)
   }
 }
+
+// The selfie upload for Start / End day: images only, filed under the person's own folder.
+const selfie = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (req, file, cb) =>
+    ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype) ? cb(null, true) : cb(ApiError.badRequest('Only JPEG, PNG or WebP photos')),
+})
+attendanceRoutes.post('/selfie', uploadLimiter, selfie.single('file'), wrap((req) => attendanceService.saveSelfie(req.user, req.file), 201))
 
 attendanceRoutes.get('/today', wrap((req) => attendanceService.today(req.user)))
 attendanceRoutes.post('/start', audit('Attendance', 'StartDay'), validateBody(proofSchema), wrap((req) => attendanceService.start(req.user, req.body), 201))

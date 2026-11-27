@@ -15,8 +15,10 @@ describe('deleteOldSelfies', () => {
       withOldPhotos: async (before) => {
         asked.push(before)
         return [
-          { id: 'a', startPhotoUrl: 'https://ours/x/a1.jpg', endPhotoUrl: 'https://ours/x/a2.jpg' },
+          { id: 'a', startPhotoUrl: 'https://ours/attendance/u1/a1.jpg', endPhotoUrl: 'https://ours/attendance/u1/a2.jpg' },
           { id: 'b', startPhotoUrl: 'https://elsewhere/b.jpg', endPhotoUrl: null },
+          // An older row pointing at a NON-attendance file: the link is cleared, the file never deleted.
+          { id: 'c', startPhotoUrl: 'https://ours/2026/09/cheque.jpg', endPhotoUrl: null },
         ]
       },
       clearPhotos: async (id) => cleared.push(id),
@@ -28,8 +30,8 @@ describe('deleteOldSelfies', () => {
     const service = createAttendanceService({ repo, storage, now: () => new Date('2026-11-27T10:00:00Z') })
     const out = await service.deleteOldSelfies()
     expect(asked[0].toISOString()).toBe('2026-09-27T10:00:00.000Z')
-    expect(deleted).toEqual(['x/a1.jpg', 'x/a2.jpg'])
-    expect(cleared).toEqual(['a', 'b'])
-    expect(out).toEqual({ rows: 2, files: 2 })
+    expect(deleted).toEqual(['attendance/u1/a1.jpg', 'attendance/u1/a2.jpg'])
+    expect(cleared).toEqual(['a', 'b', 'c'])
+    expect(out).toEqual({ rows: 3, files: 2 })
   })
 })
