@@ -83,6 +83,13 @@ describe.each([
   })
 })
 
+describe('the operator list (fibre form, part 5)', () => {
+  it('an area head may read it; a technician may not', async () => {
+    expect((await request(app).get('/api/v1/operators').set(...HEAD)).status).toBe(200)
+    expect((await request(app).get('/api/v1/operators').set(...TECH)).status).toBe(403)
+  })
+})
+
 describe('writing the fibre network', () => {
   it('an area head may, without the per-user tick; a technician may not', () => {
     expect(mayManageFiber({ role: 'AREA_HEAD', canManageFiber: false })).toBe(true)
