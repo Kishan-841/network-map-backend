@@ -10,6 +10,7 @@ import { createComplaintPoller } from './modules/complaints/complaint-poller.js'
 import { complaintsRepository } from './modules/complaints/complaints.repository.js'
 import { createSynnefoComplaintSource } from './lib/complaints/synnefo-source.js'
 import { attendanceService } from './modules/attendance/attendance.service.js'
+import { popMaintenanceService } from './modules/pop-maintenance/pop-maintenance.service.js'
 
 const server = createApp().listen(env.port, () => {
   console.log(`API listening on port ${env.port} (${env.nodeEnv})`)
@@ -51,11 +52,17 @@ if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test' && env.complai
 // once a minute after boot, then daily. Never in tests.
 let selfieTimer = null
 if (process.env.NODE_ENV !== 'test') {
-  const sweep = () =>
+  // …and POP maintenance photos, also after 2 months (spec 2026-11-27-technicians-03).
+  const sweep = () => {
     attendanceService
       .deleteOldSelfies()
       .then((r) => r.rows && console.log(`Attendance: removed ${r.files} old selfie file(s) from ${r.rows} day(s)`))
       .catch((err) => console.error('Attendance selfie clean-up failed:', err?.message))
+    popMaintenanceService
+      .deleteOldPhotos()
+      .then((r) => r.photos && console.log(`POP maintenance: removed ${r.files} old photo file(s)`))
+      .catch((err) => console.error('POP maintenance photo clean-up failed:', err?.message))
+  }
   setTimeout(sweep, 60_000).unref()
   selfieTimer = setInterval(sweep, 24 * 3600_000)
   selfieTimer.unref()
