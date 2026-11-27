@@ -242,6 +242,9 @@ export function createBuildingService({ buildingRepository, storage, userReposit
         // A manager works only the zones an admin gave them (spec 2026-10-10).
         case 'SURVEYOR':
         case 'MANAGER':
+        // Technicians and their area heads: the zones an admin gave them (27 Nov 2026).
+        case 'AREA_HEAD':
+        case 'TECHNICIAN':
           return building.createdById === actor.id || assignedZoneIds.includes(building.zoneId)
         case 'ACQUISITION_AGENT':
           return building.createdById === actor.id

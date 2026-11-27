@@ -50,8 +50,11 @@ export const requireRole = (...roles) => (req, res, next) => {
 // set by hand in the database — opens nothing.
 export const FIBER_ACCESS_ROLES = ['MANAGER', 'SURVEYOR', 'SUPERVISOR']
 
+// An AREA_HEAD edits the network by role, no tick (owner, 27 Nov 2026: "only area
+// head can do this" in the app). A TECHNICIAN never writes it.
 export const mayManageFiber = (actor) =>
   actor?.role === 'ADMIN' ||
+  actor?.role === 'AREA_HEAD' ||
   (actor?.canManageFiber === true && FIBER_ACCESS_ROLES.includes(actor?.role))
 
 export const requireFiberWrite = (req, res, next) => {

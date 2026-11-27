@@ -10,7 +10,7 @@ export const closureRoutes = Router()
 
 closureRoutes.use(requireAuth)
 // Fibre plant is for the coverage team; a TEAM_LEADER sees only POPs (12 Oct).
-const READ = requireRole('ADMIN', 'MANAGER', 'SURVEYOR', 'SUPERVISOR')
+const READ = requireRole('ADMIN', 'MANAGER', 'SURVEYOR', 'SUPERVISOR', 'AREA_HEAD', 'TECHNICIAN')
 const WRITE = requireFiberWrite
 
 closureRoutes.get('/', READ, closureController.list)

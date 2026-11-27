@@ -28,6 +28,7 @@ import { closureRoutes } from './modules/closures/closure.routes.js'
 import { splitterRoutes } from './modules/closures/splitter.routes.js'
 import { fiberRoutes } from './modules/fibers/fiber.routes.js'
 import { fiberTileRoutes } from './modules/fiber-tiles/fiber-tiles.routes.js'
+import { attendanceRoutes } from './modules/attendance/attendance.routes.js'
 import { appVersionRoutes, appReleaseRoutes } from './modules/app-releases/app-release.routes.js'
 import { partnerAuthRoutes } from './modules/partner-auth/partner-auth.routes.js'
 import { inviteRoutes } from './modules/partner-invites/invite.routes.js'
@@ -136,6 +137,8 @@ export function createApp() {
   app.use('/api/v1/fibers', fiberRoutes)
   // Staff-app fibre map tiles (PNG; tiles-only token in the URL — spec 2026-11-26).
   app.use('/api/v1/fiber-tiles', fiberTileRoutes)
+  // Start / End day + attendance calendars (spec 2026-11-27-technicians-02).
+  app.use('/api/v1/attendance', attendanceRoutes)
 
   app.use(errorHandler)
   return app
