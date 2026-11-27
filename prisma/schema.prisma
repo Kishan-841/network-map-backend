@@ -141,20 +141,22 @@ model User {
   /// managerId: the SALES_MANAGER a TEAM_LEADER / SALES_EXECUTIVE reports to.
   /// teamLeaderId: the TEAM_LEADER a SALES_EXECUTIVE reports to (nullable — a
   /// manager may hold an executive directly).
-  managerId         String?
-  manager           User?                @relation("SalesManagerReports", fields: [managerId], references: [id])
-  reports           User[]               @relation("SalesManagerReports")
-  teamLeaderId      String?
-  teamLeader        User?                @relation("TeamLeaderReports", fields: [teamLeaderId], references: [id])
-  teamMembers       User[]               @relation("TeamLeaderReports")
-  assignmentsHeld   BuildingAssignment[] @relation("AssignmentHolder")
-  assignmentsMade   BuildingAssignment[] @relation("AssignmentBy")
-  visitsRecorded    BuildingVisit[]      @relation("VisitBy")
-  inquiriesCreated  CustomerInquiry[]    @relation("InquiryBy")
-  teamMeetings      TeamMeeting[]        @relation("TeamMeetingBy")
-  attendanceDays    AttendanceDay[]      @relation("AttendanceOf")
-  attendanceMarks   AttendanceDay[]      @relation("AttendanceMarkedBy")
-  accompaniedVisits VisitCompanion[]     @relation("VisitCompanionUser")
+  managerId               String?
+  manager                 User?                @relation("SalesManagerReports", fields: [managerId], references: [id])
+  reports                 User[]               @relation("SalesManagerReports")
+  teamLeaderId            String?
+  teamLeader              User?                @relation("TeamLeaderReports", fields: [teamLeaderId], references: [id])
+  teamMembers             User[]               @relation("TeamLeaderReports")
+  assignmentsHeld         BuildingAssignment[] @relation("AssignmentHolder")
+  assignmentsMade         BuildingAssignment[] @relation("AssignmentBy")
+  visitsRecorded          BuildingVisit[]      @relation("VisitBy")
+  inquiriesCreated        CustomerInquiry[]    @relation("InquiryBy")
+  teamMeetings            TeamMeeting[]        @relation("TeamMeetingBy")
+  attendanceDays          AttendanceDay[]      @relation("AttendanceOf")
+  attendanceMarks         AttendanceDay[]      @relation("AttendanceMarkedBy")
+  popMaintenances         PopMaintenance[]     @relation("PopMaintenanceBy")
+  popMaintenanceDecisions PopMaintenance[]     @relation("PopMaintenanceDecidedBy")
+  accompaniedVisits       VisitCompanion[]     @relation("VisitCompanionUser")
 
   /// Partner network — see partner-network.md
   partnersOnboarded    Partner[]         @relation("PartnerOnboardedBy")
@@ -306,11 +308,12 @@ model Pop {
   createdById     String?
   createdBy       User?   @relation("PopCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
 
-  createdAt DateTime     @default(now())
-  updatedAt DateTime     @updatedAt
-  olts      Olt[]
-  devices   PopDevice[]
-  points    FiberPoint[]
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+  olts         Olt[]
+  devices      PopDevice[]
+  points       FiberPoint[]
+  maintenances PopMaintenance[]
 }
 
 /// What kind of box a PopDevice is. OLTs are their own table — they carry PON
@@ -1729,4 +1732,71 @@ model AttendanceSetting {
   id        String   @id @default("default")
   weeklyOff Int[]    @default([])
   updatedAt DateTime @updatedAt
+}
+
+// ── POP maintenance (spec docs/superpowers/specs/2026-11-27-technicians-03-pop-maintenance-design.md) ──
+enum PopMaintenanceStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  REJECTED
+}
+
+/// What a maintenance photo shows (rack size is a number on the report, not a photo).
+enum PopMaintenanceItem {
+  RACK
+  SWITCH
+  MIKROTIK
+  OLT
+  FMS
+  PATCH_CORD_LABELS
+  CASSETTE_SPLITTER
+}
+
+enum PhotoPhase {
+  BEFORE
+  AFTER
+}
+
+/// One POP's monthly maintenance: before / after photos, approved by an ADMIN.
+model PopMaintenance {
+  id           String                @id @default(cuid())
+  popId        String
+  pop          Pop                   @relation(fields: [popId], references: [id], onDelete: Cascade)
+  /// IST calendar month, 'YYYY-MM' — one report per POP per month.
+  month        String
+  createdById  String
+  createdBy    User                  @relation("PopMaintenanceBy", fields: [createdById], references: [id], onDelete: Cascade)
+  status       PopMaintenanceStatus  @default(DRAFT)
+  /// Rack size in U, typed by the technician.
+  rackSizeU    Int?
+  submittedAt  DateTime?
+  decidedAt    DateTime?
+  decidedById  String?
+  decidedBy    User?                 @relation("PopMaintenanceDecidedBy", fields: [decidedById], references: [id], onDelete: SetNull)
+  rejectReason String?
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+  photos       PopMaintenancePhoto[]
+
+  @@unique([popId, month])
+  @@index([month, status])
+  @@index([createdById])
+}
+
+model PopMaintenancePhoto {
+  id            String             @id @default(cuid())
+  maintenanceId String
+  maintenance   PopMaintenance     @relation(fields: [maintenanceId], references: [id], onDelete: Cascade)
+  item          PopMaintenanceItem
+  phase         PhotoPhase
+  /// The file, under pop-maintenance/<maintenanceId>/; null once deleted (after 2 months).
+  url           String?
+  latitude      Float?
+  longitude     Float?
+  takenAt       DateTime           @default(now())
+  deletedAt     DateTime?
+
+  @@unique([maintenanceId, item, phase])
+  @@index([takenAt])
 }
