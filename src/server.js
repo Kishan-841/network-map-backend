@@ -9,6 +9,7 @@ import { syncQueue } from './modules/customer-sync/customer-sync.runtime.js'
 import { createComplaintPoller } from './modules/complaints/complaint-poller.js'
 import { complaintsRepository } from './modules/complaints/complaints.repository.js'
 import { createSynnefoComplaintSource } from './lib/complaints/synnefo-source.js'
+import { attendanceService } from './modules/attendance/attendance.service.js'
 
 const server = createApp().listen(env.port, () => {
   console.log(`API listening on port ${env.port} (${env.nodeEnv})`)
@@ -46,12 +47,27 @@ if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test' && env.complai
   console.log(`Complaint sync from Synnefo: on (every ${Math.round(env.complaints.intervalMs / 1000)} s)`)
 }
 
+// Attendance selfies are hard-deleted after 2 months (spec 2026-11-27-technicians-02):
+// once a minute after boot, then daily. Never in tests.
+let selfieTimer = null
+if (process.env.NODE_ENV !== 'test') {
+  const sweep = () =>
+    attendanceService
+      .deleteOldSelfies()
+      .then((r) => r.rows && console.log(`Attendance: removed ${r.files} old selfie file(s) from ${r.rows} day(s)`))
+      .catch((err) => console.error('Attendance selfie clean-up failed:', err?.message))
+  setTimeout(sweep, 60_000).unref()
+  selfieTimer = setInterval(sweep, 24 * 3600_000)
+  selfieTimer.unref()
+}
+
 // Graceful shutdown: stop accepting connections, then close the DB pool, so
 // container restarts/deploys don't drop in-flight requests or leak connections.
 async function shutdown(signal) {
   console.log(`${signal} received — shutting down`)
   oltSync?.stop()
   complaintPoller?.stop()
+  if (selfieTimer) clearInterval(selfieTimer)
   if (syncStarted) syncQueue.stop()
   server.close(async () => {
     await prisma.$disconnect()
