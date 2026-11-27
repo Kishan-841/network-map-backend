@@ -156,6 +156,8 @@ model User {
   attendanceMarks         AttendanceDay[]      @relation("AttendanceMarkedBy")
   popMaintenances         PopMaintenance[]     @relation("PopMaintenanceBy")
   popMaintenanceDecisions PopMaintenance[]     @relation("PopMaintenanceDecidedBy")
+  fiberCuts               FiberCut[]           @relation("FiberCutBy")
+  fiberCutDecisions       FiberCut[]           @relation("FiberCutDecidedBy")
   accompaniedVisits       VisitCompanion[]     @relation("VisitCompanionUser")
 
   /// Partner network — see partner-network.md
@@ -215,6 +217,7 @@ model Operator {
   /// Groups operators under a city; null for operators with no city yet.
   cityId      String?
   city        City?        @relation(fields: [cityId], references: [id], onDelete: SetNull)
+  fiberCuts   FiberCut[]
 }
 
 model Zone {
@@ -231,6 +234,7 @@ model Zone {
   /// Groups zones under an operator; null for zones with no operator yet.
   operatorId    String?
   operator      Operator?  @relation(fields: [operatorId], references: [id], onDelete: SetNull)
+  fiberCuts     FiberCut[]
 }
 
 model FiberRoute {
@@ -400,6 +404,7 @@ model Fiber {
   maxLat      Float?
   minLng      Float?
   maxLng      Float?
+  cuts        FiberCut[]
 
   @@unique([oltId, ponPort]) // one fiber per PON port
   @@index([minLat, maxLat, minLng, maxLng])
@@ -1799,4 +1804,49 @@ model PopMaintenancePhoto {
 
   @@unique([maintenanceId, item, phase])
   @@index([takenAt])
+}
+
+// ── Fibre cut reports (spec docs/superpowers/specs/2026-11-27-technicians-04-fibre-cuts-design.md) ──
+enum FiberCutStatus {
+  DRAFT
+  REPORTED
+  APPROVED
+  REJECTED
+  CLOSED
+}
+
+/// A fibre cut: before photo + details -> ADMIN approves -> after photo -> closed.
+model FiberCut {
+  id             String         @id @default(cuid())
+  createdById    String
+  createdBy      User           @relation("FiberCutBy", fields: [createdById], references: [id], onDelete: Cascade)
+  zoneId         String
+  zone           Zone           @relation(fields: [zoneId], references: [id], onDelete: Restrict)
+  /// The zone's operator when the report was made.
+  operatorId     String?
+  operator       Operator?      @relation(fields: [operatorId], references: [id], onDelete: SetNull)
+  /// One of our drawn fibres, when the cut is on one; otherwise only routeName.
+  fiberId        String?
+  fiber          Fiber?         @relation(fields: [fiberId], references: [id], onDelete: SetNull)
+  routeName      String
+  /// The cable's core count: 2, 4, 6, 8, 12, 16, 24, 48.
+  coreCount      Int
+  details        String?
+  status         FiberCutStatus @default(DRAFT)
+  /// Camera photos under fibre-cuts/<id>/ — the fibre ID must be visible.
+  beforePhotoUrl String?
+  afterPhotoUrl  String?
+  afterNote      String?
+  reportedAt     DateTime?
+  decidedAt      DateTime?
+  decidedById    String?
+  decidedBy      User?          @relation("FiberCutDecidedBy", fields: [decidedById], references: [id], onDelete: SetNull)
+  rejectReason   String?
+  closedAt       DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  @@index([status, createdAt])
+  @@index([createdById])
+  @@index([zoneId])
 }
