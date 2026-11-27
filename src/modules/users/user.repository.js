@@ -55,6 +55,8 @@ export const userRepository = {
       .findMany({ where: { assignedUsers: { some: { id: userId } } }, select: { id: true } })
       .then((rows) => rows.map((row) => row.id)),
   /// A demoted MANAGER leaves no Surveyor reporting to a non-manager.
+  /** How many technicians report to this area head. */
+  countTechniciansOf: (managerId) => prisma.user.count({ where: { managerId, role: 'TECHNICIAN' } }),
   clearSurveyorReports: (managerId) =>
     prisma.user.updateMany({ where: { managerId, role: 'SURVEYOR' }, data: { managerId: null } }),
   update: (id, data) =>

@@ -17,7 +17,7 @@ export const fiberRoutes = Router()
 fiberRoutes.use(requireAuth)
 // Fibres are for the coverage team. A TEAM_LEADER sees their zones' POPs on
 // the Sales map, but not the fibres (owner's call, 12 Oct).
-const READ = requireRole('ADMIN', 'MANAGER', 'SURVEYOR', 'SUPERVISOR')
+const READ = requireRole('ADMIN', 'MANAGER', 'SURVEYOR', 'SUPERVISOR', 'AREA_HEAD', 'TECHNICIAN')
 const WRITE = requireFiberWrite
 
 fiberRoutes.get('/', READ, fiberController.list)

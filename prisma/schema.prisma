@@ -37,6 +37,12 @@ enum Role {
   /// Visits societies to get fibre-laying permission; adds coverage buildings
   /// with the society-permission sheet and manages only their own.
   PERMISSION_EXECUTIVE
+  /// Runs a team of technicians in the zones an ADMIN gives them; may edit the
+  /// fibre network (spec docs/superpowers/specs/2026-11-27-technicians-01-roles-design.md).
+  AREA_HEAD
+  /// Field technician: reads complaints, customers and the network in their
+  /// zones; reports to exactly one AREA_HEAD (User.managerId).
+  TECHNICIAN
 }
 
 /// The state of a building's assignment to a sales user. Only one row per

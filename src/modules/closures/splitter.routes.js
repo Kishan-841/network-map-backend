@@ -11,7 +11,7 @@ export const splitterRoutes = Router()
 splitterRoutes.use(requireAuth)
 // Same readers as closures; writing still needs the fiber tick.
 // Fibre plant is for the coverage team; a TEAM_LEADER sees only POPs (12 Oct).
-const READ = requireRole('ADMIN', 'MANAGER', 'SURVEYOR', 'SUPERVISOR')
+const READ = requireRole('ADMIN', 'MANAGER', 'SURVEYOR', 'SUPERVISOR', 'AREA_HEAD', 'TECHNICIAN')
 const WRITE = requireFiberWrite
 
 splitterRoutes.get('/', READ, splitterController.list)

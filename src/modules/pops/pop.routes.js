@@ -18,7 +18,7 @@ export const popRoutes = Router()
 popRoutes.use(requireAuth)
 // TEAM_LEADER reads (never writes) the network in the zones their manager gave
 // them; the zone scope in lib/visibility.js does the filtering.
-const READ = requireRole('ADMIN', 'MANAGER', 'SURVEYOR', 'SUPERVISOR', 'TEAM_LEADER')
+const READ = requireRole('ADMIN', 'MANAGER', 'SURVEYOR', 'SUPERVISOR', 'TEAM_LEADER', 'AREA_HEAD', 'TECHNICIAN')
 // POPs are part of building the fiber network, so they follow the same
 // per-user grant as fibers and closures rather than a role of their own.
 const WRITE = requireFiberWrite

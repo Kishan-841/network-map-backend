@@ -16,7 +16,7 @@ import { TileCache } from './tile-cache.js'
  */
 export const TILE_AUDIENCE = 'fiber-tiles'
 /** Who sees fibres at all — the same roles as GET /fibers (TEAM_LEADER: none, owner 12 Oct). */
-export const TILE_ROLES = ['ADMIN', 'MANAGER', 'SURVEYOR', 'SUPERVISOR']
+export const TILE_ROLES = ['ADMIN', 'MANAGER', 'SURVEYOR', 'SUPERVISOR', 'AREA_HEAD', 'TECHNICIAN']
 export const MIN_TILE_Z = 11
 export const MAX_TILE_Z = 20
 

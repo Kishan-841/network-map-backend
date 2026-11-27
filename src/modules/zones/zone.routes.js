@@ -21,7 +21,7 @@ zoneRoutes.get(
   // SALES_MANAGER reads it to filter the registry by zone when assigning to
   // their team (read-only; zone writes stay ADMIN). A TEAM_LEADER reads
   // their own zones' outlines for the Sales map.
-  requireRole('ADMIN', 'MANAGER', 'SURVEYOR', 'SUPERVISOR', 'SALES_MANAGER', 'TEAM_LEADER'),
+  requireRole('ADMIN', 'MANAGER', 'SURVEYOR', 'SUPERVISOR', 'SALES_MANAGER', 'TEAM_LEADER', 'AREA_HEAD', 'TECHNICIAN'),
   validateQuery(listZonesQuerySchema),
   zoneController.list,
 )
