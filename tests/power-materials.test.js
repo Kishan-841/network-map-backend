@@ -10,9 +10,10 @@ describe('power materials', () => {
     expect(of('Closure').map((m) => m.short)).toEqual(['Jumbo', '2 way tiffin', '4 way compass', 'FDC', 'Patch panel'])
     expect(of('Cassette').map((m) => m.short)).toEqual(['1×2', '1×4', '1×8', '1×16'])
     expect(of('Splitter')).toHaveLength(3 * 5)
-    expect(of('Fibre')).toHaveLength(2 * 3 * 7)
+    expect(of('Fibre in')).toHaveLength(3 * 7)
+    expect(of('Fibre out')).toHaveLength(3 * 7)
     expect(POWER_MATERIALS.find((m) => m.key === 'SPLITTER_S2_1X8')).toMatchObject({ label: 'Splitter S2 1:8', parts: { type: 'S2', ratio: '1:8' } })
-    expect(POWER_MATERIALS.find((m) => m.key === 'CABLE_IN_MAIN_SF_24')).toMatchObject({ label: 'Fibre in · Main SF · 24F', parts: { direction: 'IN', fiberType: 'MAIN_SF', cores: 24 } })
+    expect(POWER_MATERIALS.find((m) => m.key === 'CABLE_IN_MAIN_SF_24')).toEqual({ key: 'CABLE_IN_MAIN_SF_24', label: 'Fibre in · Main SF · 24F', short: 'Main SF · 24F', group: 'Fibre in', parts: { fiberType: 'MAIN_SF', cores: 24 } })
   })
   it('parses a JSON string or an array; empty is fine', () => {
     expect(parseMaterials('[{"key":"SPLITTER_S1_1X8","qty":2}]')).toEqual([{ key: 'SPLITTER_S1_1X8', qty: 2 }])
