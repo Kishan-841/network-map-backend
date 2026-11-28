@@ -36,14 +36,15 @@ export const POWER_MATERIALS = Object.freeze([
   ...SPLITTER_TYPES.flatMap((t) =>
     RATIOS.map((r) => ({ key: `SPLITTER_${t}_${r}`, label: `Splitter ${t} ${colon(r)}`, short: `${t} ${colon(r)}`, group: 'Splitter', parts: { type: t, ratio: colon(r) } })),
   ),
+  // Fibre in and fibre out are separate groups: a job records the cables coming in and going out apart.
   ...CABLE_DIRECTIONS.flatMap((d) =>
     FIBER_TYPES.flatMap((ft) =>
       CLOSURE_CABLE_CORES.map((c) => ({
         key: `CABLE_${d}_${ft}_${c}`,
         label: `Fibre ${CABLE_DIRECTION_LABELS[d]} · ${FIBER_TYPE_LABELS[ft]} · ${c}F`,
-        short: `${CABLE_DIRECTION_LABELS[d]} · ${FIBER_TYPE_LABELS[ft]} · ${c}F`,
-        group: 'Fibre',
-        parts: { direction: d, fiberType: ft, cores: c },
+        short: `${FIBER_TYPE_LABELS[ft]} · ${c}F`,
+        group: `Fibre ${CABLE_DIRECTION_LABELS[d]}`,
+        parts: { fiberType: ft, cores: c },
       })),
     ),
   ),
