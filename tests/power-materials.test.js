@@ -3,20 +3,25 @@ import { POWER_MATERIALS, parseMaterials, sumMaterials } from '../src/lib/power-
 
 // Part 6 (spec docs/superpowers/specs/2026-11-28-technicians-06-power-jobs-design.md).
 describe('power materials', () => {
-  it('catalogue: closures, cassettes and splitters with unique keys', () => {
+  it("catalogue: the web's closure kinds, cassettes, splitters (type x ratio) and In/Out fibre cables, unique keys", () => {
     const keys = POWER_MATERIALS.map((m) => m.key)
     expect(new Set(keys).size).toBe(keys.length)
-    expect(keys).toEqual(expect.arrayContaining(['CLOSURE_TIFFIN', 'CLOSURE_JUMBO_4WAY', 'CASSETTE_1X8', 'SPLITTER_1X16']))
-    expect(new Set(POWER_MATERIALS.map((m) => m.group))).toEqual(new Set(['Closure', 'Cassette', 'Splitter']))
+    const of = (g) => POWER_MATERIALS.filter((m) => m.group === g)
+    expect(of('Closure').map((m) => m.short)).toEqual(['Jumbo', '2 way tiffin', '4 way compass', 'FDC', 'Patch panel'])
+    expect(of('Cassette').map((m) => m.short)).toEqual(['1×2', '1×4', '1×8', '1×16'])
+    expect(of('Splitter')).toHaveLength(3 * 5)
+    expect(of('Fibre')).toHaveLength(2 * 3 * 7)
+    expect(POWER_MATERIALS.find((m) => m.key === 'SPLITTER_S2_1X8')).toMatchObject({ label: 'Splitter S2 1:8', parts: { type: 'S2', ratio: '1:8' } })
+    expect(POWER_MATERIALS.find((m) => m.key === 'CABLE_IN_MAIN_SF_24')).toMatchObject({ label: 'Fibre in · Main SF · 24F', parts: { direction: 'IN', fiberType: 'MAIN_SF', cores: 24 } })
   })
   it('parses a JSON string or an array; empty is fine', () => {
-    expect(parseMaterials('[{"key":"SPLITTER_1X8","qty":2}]')).toEqual([{ key: 'SPLITTER_1X8', qty: 2 }])
+    expect(parseMaterials('[{"key":"SPLITTER_S1_1X8","qty":2}]')).toEqual([{ key: 'SPLITTER_S1_1X8', qty: 2 }])
     expect(parseMaterials([])).toEqual([])
     expect(parseMaterials(undefined)).toEqual([])
     expect(parseMaterials('')).toEqual([])
   })
   it('refuses unknown keys, bad quantities, duplicates and junk', () => {
-    for (const bad of ['[{"key":"NOPE","qty":1}]', '[{"key":"SPLITTER_1X8","qty":0}]', '[{"key":"SPLITTER_1X8","qty":101}]', '[{"key":"SPLITTER_1X8","qty":1.5}]', '[{"key":"SPLITTER_1X8","qty":1},{"key":"SPLITTER_1X8","qty":2}]', '{oops', '{"key":"SPLITTER_1X8"}']) {
+    for (const bad of ['[{"key":"NOPE","qty":1}]', '[{"key":"SPLITTER_S1_1X8","qty":0}]', '[{"key":"SPLITTER_S1_1X8","qty":101}]', '[{"key":"SPLITTER_S1_1X8","qty":1.5}]', '[{"key":"SPLITTER_S1_1X8","qty":1},{"key":"SPLITTER_S1_1X8","qty":2}]', '{oops', '{"key":"SPLITTER_S1_1X8"}']) {
       expect(() => parseMaterials(bad), bad).toThrow()
     }
   })
