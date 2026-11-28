@@ -77,7 +77,7 @@ afterAll(async () => {
 let job
 describe('saving the before part', () => {
   it('the catalogue and the customer hint', async () => {
-    expect((await get(IDS.tech, '/materials')).body.data.map((m) => m.key)).toContain('SPLITTER_1X8')
+    expect((await get(IDS.tech, '/materials')).body.data.map((m) => m.key)).toContain('SPLITTER_S1_1X8')
     expect((await get(IDS.tech, `/hint?buildingId=${b1.id}`)).body.data).toEqual({ customers: 3 })
     expect((await get(IDS.tech, `/hint?buildingId=${bOther.id}`)).status).toBe(404)
   })
@@ -109,9 +109,9 @@ describe('the after part', () => {
     expect((await after(IDS.tech, job.id, {})).status).toBe(400)
   })
   it('makes it DONE; a second after is refused', async () => {
-    const res = await after(IDS.tech, job.id, { customers: '5', materials: [{ key: 'SPLITTER_1X8', qty: 2 }, { key: 'CASSETTE_1X8', qty: 1 }] })
+    const res = await after(IDS.tech, job.id, { customers: '5', materials: [{ key: 'SPLITTER_S1_1X8', qty: 2 }, { key: 'CASSETTE_1X8', qty: 1 }, { key: 'CABLE_OUT_DROP_CABLE_2', qty: 3 }] })
     expect(res.status).toBe(201)
-    expect(res.body.data).toMatchObject({ status: 'DONE', afterCustomers: 5, afterMaterials: [{ key: 'SPLITTER_1X8', qty: 2 }, { key: 'CASSETTE_1X8', qty: 1 }] })
+    expect(res.body.data).toMatchObject({ status: 'DONE', afterCustomers: 5, afterMaterials: [{ key: 'SPLITTER_S1_1X8', qty: 2 }, { key: 'CASSETTE_1X8', qty: 1 }, { key: 'CABLE_OUT_DROP_CABLE_2', qty: 3 }] })
     expect(res.body.data.afterPhotoUrl).toContain('?signed')
     expect((await after(IDS.tech, job.id, { customers: '6' })).status).toBe(409)
   })
@@ -156,7 +156,7 @@ describe('who sees what, and the report', () => {
     const res = await get(IDS.head, `/report?month=${month}`)
     expect(res.status).toBe(200)
     const r = res.body.data
-    expect(r.totals).toMatchObject({ jobs: 2, open: 1, done: 1, customersBefore: 3, customersAfter: 6, materials: { SPLITTER_1X8: 2, CASSETTE_1X8: 1 } })
+    expect(r.totals).toMatchObject({ jobs: 2, open: 1, done: 1, customersBefore: 3, customersAfter: 6, materials: { SPLITTER_S1_1X8: 2, CASSETTE_1X8: 1, CABLE_OUT_DROP_CABLE_2: 3 } })
     expect(r.byPerson.find((p) => p.id === IDS.tech)).toMatchObject({ name: IDS.tech, jobs: 1, done: 1 })
     expect(r.byPerson.find((p) => p.id === IDS.tech2)).toMatchObject({ jobs: 1, open: 1 })
     expect(r.byZone).toEqual([expect.objectContaining({ id: z1.id, jobs: 2 })])
