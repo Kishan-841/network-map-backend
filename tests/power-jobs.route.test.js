@@ -161,6 +161,12 @@ describe('who sees what, and the report', () => {
     expect(r.byPerson.find((p) => p.id === IDS.tech2)).toMatchObject({ jobs: 1, open: 1 })
     expect(r.byZone).toEqual([expect.objectContaining({ id: z1.id, jobs: 2 })])
     expect(r.byOperator).toEqual([expect.objectContaining({ id: op.id, jobs: 2 })])
+    // Per building (owner, 28 Nov): what was done in each building this month.
+    const b1Row = r.byBuilding.find((x) => x.id === b1.id)
+    expect(b1Row).toMatchObject({ name: `${S}-B1`, zone: { id: z1.id }, operator: { id: op.id }, jobs: 1, done: 1, open: 0, customersBefore: 3, customersAfter: 6, materials: { SPLITTER_S1_1X8: 2, CASSETTE_1X8: 1, CABLE_OUT_DROP_CABLE_2: 3 } })
+    expect(b1Row.people).toEqual([IDS.tech])
+    expect(b1Row.jobList).toEqual([expect.objectContaining({ id: job.id, status: 'DONE', by: IDS.tech })])
+    expect(r.byBuilding.find((x) => x.id === b2.id)).toMatchObject({ jobs: 1, open: 1, customersBefore: 10, customersAfter: null })
     expect((await get(IDS.otherHead, `/report?month=${month}`)).body.data.totals.jobs).toBe(0)
     expect((await get(IDS.head, '/report?month=2026-13')).status).toBe(400)
   })
