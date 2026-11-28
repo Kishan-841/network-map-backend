@@ -89,7 +89,48 @@ export function buildReport(jobs) {
     }
   }
   const sorted = (m) => [...m.values()].sort((a, b) => b.jobs - a.jobs || String(a.name).localeCompare(String(b.name)))
-  return { totals, byPerson: sorted(groups.byPerson), byZone: sorted(groups.byZone), byOperator: sorted(groups.byOperator) }
+  return { totals, byBuilding: byBuilding(jobs), byPerson: sorted(groups.byPerson), byZone: sorted(groups.byZone), byOperator: sorted(groups.byOperator) }
+}
+
+/**
+ * "What did we do in this building this month" (owner, 28 Nov): one row per building, its jobs
+ * oldest first. Customers run from the first job's before to the last finished job's after;
+ * materials are what finished jobs added. Most recently worked buildings first.
+ */
+export function byBuilding(jobs) {
+  const map = new Map()
+  for (const j of [...jobs].sort((a, b) => new Date(a.beforeAt) - new Date(b.beforeAt))) {
+    const key = j.buildingId ?? `name:${j.buildingName}`
+    if (!map.has(key))
+      map.set(key, {
+        id: j.buildingId ?? null,
+        name: j.buildingName,
+        zone: j.zone ? { id: j.zone.id, name: j.zone.name } : null,
+        operator: j.operator ? { id: j.operator.id, name: j.operator.name } : null,
+        jobs: 0,
+        open: 0,
+        done: 0,
+        customersBefore: j.beforeCustomers,
+        customersAfter: null,
+        materials: {},
+        people: [],
+        lastAt: j.beforeAt,
+        jobList: [],
+      })
+    const row = map.get(key)
+    row.jobs += 1
+    if (j.status === 'DONE') {
+      row.done += 1
+      row.customersAfter = j.afterCustomers
+      for (const [k, q] of Object.entries(sumMaterials([j.afterMaterials]))) row.materials[k] = (row.materials[k] ?? 0) + q
+    } else row.open += 1
+    const by = j.createdBy?.name
+    if (by && !row.people.includes(by)) row.people.push(by)
+    const last = j.afterAt ?? j.beforeAt
+    if (new Date(last) > new Date(row.lastAt)) row.lastAt = last
+    row.jobList.push({ id: j.id, status: j.status, at: j.beforeAt, doneAt: j.afterAt ?? null, by })
+  }
+  return [...map.values()].sort((a, b) => new Date(b.lastAt) - new Date(a.lastAt))
 }
 
 export function createPowerJobService({ now = () => new Date() } = {}) {
