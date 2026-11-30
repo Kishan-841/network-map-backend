@@ -33,6 +33,7 @@ import { popMaintenanceRoutes } from './modules/pop-maintenance/pop-maintenance.
 import { fiberCutRoutes } from './modules/fiber-cuts/fiber-cuts.routes.js'
 import { powerJobRoutes } from './modules/power-jobs/power-jobs.routes.js'
 import { fieldTodayRoutes } from './modules/field-today/field-today.routes.js'
+import { trackingRoutes } from './modules/tracking/tracking.routes.js'
 import { appVersionRoutes, appReleaseRoutes } from './modules/app-releases/app-release.routes.js'
 import { partnerAuthRoutes } from './modules/partner-auth/partner-auth.routes.js'
 import { inviteRoutes } from './modules/partner-invites/invite.routes.js'
@@ -149,6 +150,7 @@ export function createApp() {
   app.use('/api/v1/fibre-cuts', fiberCutRoutes)
   app.use('/api/v1/power-jobs', powerJobRoutes)
   app.use('/api/v1/field-today', fieldTodayRoutes)
+  app.use('/api/v1/tracking', trackingRoutes)
 
   app.use(errorHandler)
   return app

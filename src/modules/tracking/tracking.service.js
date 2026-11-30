@@ -1,0 +1,116 @@
+import { ApiError } from '../../lib/api-error.js'
+import { prisma } from '../../lib/prisma.js'
+import { istDay } from '../../lib/attendance.js'
+import { summarize } from '../../lib/tracking.js'
+
+/**
+ * Technician tracking (part 7, spec docs/superpowers/specs/2026-11-30-technicians-07-tracking-design.md).
+ * The phone sends a point every 15 minutes; each upload recomputes that day's summary (a few
+ * dozen points), so reading a day or the team never computes. Points live 90 days.
+ */
+export const KEEP_DAYS = 90
+const MAX_AGE_MS = 3 * 86400_000
+const FUTURE_SLACK_MS = 5 * 60_000
+const IST_MS = (5 * 60 + 30) * 60_000
+
+const dayRange = (day) => {
+  const start = new Date(Date.parse(`${day}T00:00:00Z`) - IST_MS)
+  return { gte: start, lt: new Date(start.getTime() + 86400_000) }
+}
+
+/** Who this person may follow: an area head their technicians, the admin every technician, a technician themselves. */
+function followWhere(actor) {
+  if (actor?.role === 'ADMIN') return { role: 'TECHNICIAN' }
+  if (actor?.role === 'AREA_HEAD') return { role: 'TECHNICIAN', managerId: actor.id }
+  if (actor?.role === 'TECHNICIAN') return { id: actor.id }
+  return null
+}
+
+async function recomputeDay(userId, day) {
+  const range = dayRange(day)
+  const [points, events] = await Promise.all([
+    prisma.locationPoint.findMany({ where: { userId, at: range }, orderBy: { at: 'asc' }, select: { at: true, latitude: true, longitude: true, accuracy: true } }),
+    prisma.trackingEvent.findMany({ where: { userId, at: range }, select: { at: true, kind: true } }),
+  ])
+  const s = summarize(points, events)
+  const data = { pointCount: s.pointCount, distanceMeters: s.distanceMeters, firstAt: s.firstAt, lastAt: s.lastAt, places: s.places, gaps: s.gaps }
+  await prisma.trackingDay.upsert({ where: { userId_day: { userId, day } }, create: { userId, day, ...data }, update: data })
+}
+
+const emptyDay = (date) => ({ date, pointCount: 0, distanceMeters: 0, firstAt: null, lastAt: null, places: [], gaps: [] })
+
+export function createTrackingService({ now = () => new Date() } = {}) {
+  function checkTimes(list) {
+    const t = now().getTime()
+    for (const x of list) {
+      const at = new Date(x.at).getTime()
+      if (Number.isNaN(at) || at > t + FUTURE_SLACK_MS || at < t - MAX_AGE_MS) throw ApiError.badRequest('A point time is in the future or older than 3 days')
+    }
+  }
+
+  return {
+    async savePoints(actor, { points = [], events = [] }) {
+      if (actor?.role !== 'TECHNICIAN') throw ApiError.forbidden('Only technicians send their location')
+      checkTimes(points)
+      checkTimes(events)
+      const [p] = await prisma.$transaction([
+        prisma.locationPoint.createMany({
+          data: points.map((x) => ({ userId: actor.id, at: new Date(x.at), latitude: x.latitude, longitude: x.longitude, accuracy: x.accuracy ?? null })),
+          skipDuplicates: true,
+        }),
+        prisma.trackingEvent.createMany({ data: events.map((e) => ({ userId: actor.id, at: new Date(e.at), kind: e.kind })), skipDuplicates: true }),
+      ])
+      const days = [...new Set([...points, ...events].map((x) => istDay(new Date(x.at))))]
+      for (const day of days) await recomputeDay(actor.id, day)
+      return { saved: p.count, days }
+    },
+
+    /** Each technician this person follows, with their last point and today's summary. */
+    async team(actor) {
+      const where = followWhere(actor)
+      if (!where || actor.role === 'TECHNICIAN') throw ApiError.forbidden('No team to follow for your role')
+      const people = await prisma.user.findMany({ where: { ...where, isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } })
+      const ids = people.map((u) => u.id)
+      const today = istDay(now())
+      const [lasts, days] = await Promise.all([
+        prisma.locationPoint.findMany({ where: { userId: { in: ids } }, distinct: ['userId'], orderBy: [{ userId: 'asc' }, { at: 'desc' }], select: { userId: true, at: true, latitude: true, longitude: true, accuracy: true } }),
+        prisma.trackingDay.findMany({ where: { userId: { in: ids }, day: today } }),
+      ])
+      const lastOf = new Map(lasts.map((l) => [l.userId, l]))
+      const dayOf = new Map(days.map((d) => [d.userId, d]))
+      return {
+        today,
+        rows: people.map((user) => {
+          const l = lastOf.get(user.id)
+          const d = dayOf.get(user.id)
+          return {
+            user,
+            last: l ? { at: l.at, latitude: l.latitude, longitude: l.longitude, accuracy: l.accuracy } : null,
+            today: d ? { distanceMeters: d.distanceMeters, pointCount: d.pointCount, firstAt: d.firstAt, lastAt: d.lastAt, gaps: d.gaps } : null,
+          }
+        }),
+      }
+    },
+
+    async day(actor, { userId, date }) {
+      const where = followWhere(actor)
+      if (!where) throw ApiError.forbidden('No tracking for your role')
+      const user = await prisma.user.findFirst({ where: { AND: [{ id: userId }, where] }, select: { id: true, name: true } })
+      if (!user) throw ApiError.notFound('Person not found')
+      const d = await prisma.trackingDay.findUnique({ where: { userId_day: { userId, day: date } } })
+      const body = d
+        ? { date, pointCount: d.pointCount, distanceMeters: d.distanceMeters, firstAt: d.firstAt, lastAt: d.lastAt, places: d.places, gaps: d.gaps }
+        : emptyDay(date)
+      return { user, ...body }
+    },
+  }
+}
+
+/** Daily: points and events older than 90 days go; each day's summary stays. */
+export async function sweepOldTracking(at = new Date()) {
+  const before = new Date(at.getTime() - KEEP_DAYS * 86400_000)
+  const [p, e] = await Promise.all([prisma.locationPoint.deleteMany({ where: { at: { lt: before } } }), prisma.trackingEvent.deleteMany({ where: { at: { lt: before } } })])
+  return { points: p.count, events: e.count }
+}
+
+export const trackingService = createTrackingService()

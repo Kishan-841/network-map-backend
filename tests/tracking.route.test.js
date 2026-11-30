@@ -1,0 +1,107 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import request from 'supertest'
+import jwt from 'jsonwebtoken'
+import { createApp } from '../src/app.js'
+import { env } from '../src/config/env.js'
+import { prisma } from '../src/lib/prisma.js'
+import { sweepOldTracking } from '../src/modules/tracking/tracking.service.js'
+
+// Part 7 (spec docs/superpowers/specs/2026-11-30-technicians-07-tracking-design.md).
+const app = createApp()
+const S = `trk-${Date.now()}`
+const IDS = { admin: `${S}-admin`, head: `${S}-head`, head2: `${S}-head2`, tech: `${S}-tech`, tech2: `${S}-tech2`, se: `${S}-se` }
+const as = (id) => ['Authorization', `Bearer ${jwt.sign({ sub: id }, env.jwtSecret, { audience: 'staff', expiresIn: '1h' })}`]
+const ago = (min) => new Date(Date.now() - min * 60_000).toISOString()
+const istDay = (d) => new Date(new Date(d).getTime() + 5.5 * 3600_000).toISOString().slice(0, 10)
+const post = (who, body) => request(app).post('/api/v1/tracking/points').set(...as(who)).send(body)
+const get = (who, p) => request(app).get(`/api/v1/tracking${p}`).set(...as(who))
+
+beforeAll(async () => {
+  const user = (id, role, extra = {}) => prisma.user.create({ data: { id, name: id, email: `${id}@t.local`, passwordHash: 'x', role, ...extra } })
+  await user(IDS.admin, 'ADMIN')
+  await user(IDS.head, 'AREA_HEAD')
+  await user(IDS.head2, 'AREA_HEAD')
+  await user(IDS.tech, 'TECHNICIAN', { managerId: IDS.head })
+  await user(IDS.tech2, 'TECHNICIAN', { managerId: IDS.head2 })
+  await user(IDS.se, 'SALES_EXECUTIVE')
+})
+afterAll(async () => {
+  await prisma.user.deleteMany({ where: { id: { in: [IDS.tech, IDS.tech2] } } })
+  await prisma.user.deleteMany({ where: { id: { in: Object.values(IDS) } } })
+  await prisma.$disconnect()
+})
+
+// Three readings at one place, then 1.1 km away.
+const P = [
+  { at: ago(60), latitude: 18.5, longitude: 73.8, accuracy: 12 },
+  { at: ago(45), latitude: 18.5002, longitude: 73.8, accuracy: 15 },
+  { at: ago(30), latitude: 18.4999, longitude: 73.8, accuracy: 9 },
+  { at: ago(15), latitude: 18.51, longitude: 73.8, accuracy: 20 },
+]
+
+describe('POST /tracking/points', () => {
+  it('technicians only', async () => {
+    expect((await post(IDS.se, { points: P })).status).toBe(403)
+    expect((await post(IDS.head, { points: P })).status).toBe(403)
+  })
+  it('refuses times in the future or older than 3 days', async () => {
+    expect((await post(IDS.tech, { points: [{ ...P[0], at: new Date(Date.now() + 3600_000).toISOString() }] })).status).toBe(400)
+    expect((await post(IDS.tech, { points: [{ ...P[0], at: ago(5 * 24 * 60) }] })).status).toBe(400)
+  })
+  it('saves, and a re-send of the same points is harmless', async () => {
+    const r = await post(IDS.tech, { points: P })
+    expect(r.status).toBe(201)
+    expect(r.body.data.saved).toBe(4)
+    const again = await post(IDS.tech, { points: P, events: [] })
+    expect(again.body.data.saved).toBe(0)
+    expect(await prisma.locationPoint.count({ where: { userId: IDS.tech } })).toBe(4)
+  })
+  it("keeps the day's summary: one place for the repeated readings, distance between places", async () => {
+    const day = await prisma.trackingDay.findUnique({ where: { userId_day: { userId: IDS.tech, day: istDay(P[0].at) } } })
+    expect(day.pointCount).toBe(4)
+    expect(day.places).toHaveLength(2)
+    expect(day.places[0].count).toBe(3)
+    expect(day.distanceMeters).toBeGreaterThan(1000)
+  })
+})
+
+describe('reading it back', () => {
+  it('area head: their technicians, each with the last point', async () => {
+    const r = await get(IDS.head, '/team')
+    expect(r.status).toBe(200)
+    expect(r.body.data.rows.map((x) => x.user.id)).toEqual([IDS.tech])
+    expect(r.body.data.rows[0].last).toMatchObject({ latitude: 18.51 })
+    expect(r.body.data.rows[0].today.distanceMeters).toBeGreaterThan(1000)
+    expect((await get(IDS.head2, '/team')).body.data.rows.map((x) => x.user.id)).toEqual([IDS.tech2])
+  })
+  it('admin sees every technician; others are refused', async () => {
+    const ids = (await get(IDS.admin, '/team')).body.data.rows.map((x) => x.user.id)
+    expect(ids).toEqual(expect.arrayContaining([IDS.tech, IDS.tech2]))
+    expect((await get(IDS.se, '/team')).status).toBe(403)
+  })
+  it("one day: the technician's own, their area head's, never another team's", async () => {
+    const date = istDay(P[0].at)
+    const mine = await get(IDS.tech, `/day?userId=${IDS.tech}&date=${date}`)
+    expect(mine.status).toBe(200)
+    expect(mine.body.data).toMatchObject({ date, distanceMeters: expect.any(Number) })
+    expect(mine.body.data.places).toHaveLength(2)
+    expect((await get(IDS.head, `/day?userId=${IDS.tech}&date=${date}`)).status).toBe(200)
+    expect((await get(IDS.head2, `/day?userId=${IDS.tech}&date=${date}`)).status).toBe(404)
+    expect((await get(IDS.tech2, `/day?userId=${IDS.tech}&date=${date}`)).status).toBe(404)
+  })
+  it('a day with nothing is an empty day, not an error', async () => {
+    const r = await get(IDS.admin, `/day?userId=${IDS.tech2}&date=2026-01-01`)
+    expect(r.body.data).toMatchObject({ pointCount: 0, distanceMeters: 0, places: [], gaps: [] })
+  })
+})
+
+describe('90-day sweep', () => {
+  it('deletes old points and events, keeps the day summary', async () => {
+    await prisma.locationPoint.create({ data: { userId: IDS.tech2, at: new Date(Date.now() - 91 * 86400_000), latitude: 1, longitude: 1 } })
+    await prisma.trackingDay.create({ data: { userId: IDS.tech2, day: '2020-01-01', pointCount: 1, distanceMeters: 0 } })
+    const r = await sweepOldTracking(new Date())
+    expect(r.points).toBeGreaterThanOrEqual(1)
+    expect(await prisma.locationPoint.count({ where: { userId: IDS.tech2 } })).toBe(0)
+    expect(await prisma.trackingDay.count({ where: { userId: IDS.tech2 } })).toBe(1)
+  })
+})
