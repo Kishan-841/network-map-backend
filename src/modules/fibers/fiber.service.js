@@ -320,6 +320,14 @@ export function createFiberService(deps) {
     return fiber
   }
 
+  /** Owner, 30 Nov 2026: a fibre is edited or deleted only by whoever created it, or an admin. */
+  function assertFiberOwner(fiber, actor) {
+    if (actor?.role === 'ADMIN') return
+    if (!fiber.createdById || fiber.createdById !== actor?.id) {
+      throw ApiError.forbidden('Only the person who created this fibre, or an admin, can change it')
+    }
+  }
+
   async function getFiber(id, actor) {
     const fiber = await mustFindVisible(id, actor)
     const splitters = await fiberRepository.splittersFedBy(id)
@@ -378,6 +386,7 @@ export function createFiberService(deps) {
 
     async updateFiber(id, data, actor) {
       const existing = await mustFindVisible(id, actor)
+      assertFiberOwner(existing, actor)
       // Only when the PATCH actually moves the fiber — leaving the zone alone
       // must not fail for a surveyor who never had it in their list.
       if (data.zoneId !== undefined && data.zoneId !== existing.zoneId) {
@@ -431,6 +440,7 @@ export function createFiberService(deps) {
 
     async deleteFiber(id, actor) {
       const fiber = await mustFindVisible(id, actor)
+      assertFiberOwner(fiber, actor)
       // Splitters that live on this line and nowhere else go with it; the
       // repository keeps any that are still attached to a closure.
       const lineSplitterIds = [...new Set(fiber.points.filter((p) => p.splitterId).map((p) => p.splitterId))]
