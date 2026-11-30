@@ -1,6 +1,7 @@
 import { ApiError } from '../../lib/api-error.js'
 import { prisma } from '../../lib/prisma.js'
 import { istDay } from '../../lib/attendance.js'
+import { silentTechnicians } from '../tracking/tracking-alerts.service.js'
 
 /**
  * The web Today page for admins and area heads (owner, 30 Nov 2026): approvals waiting (admin),
@@ -34,8 +35,10 @@ export function createFieldTodayService({ now = () => new Date() } = {}) {
     return scope
   }
 
-  async function attention(scope, t) {
-    const [staleJobs, staleCuts] = await Promise.all([
+  async function attention(scope, t, actor) {
+    // No location for 30 min in an open day (part 7): the admin's all, an area head's own.
+    const silentWhere = actor?.role === 'AREA_HEAD' ? { managerId: actor.id } : {}
+    const [staleJobs, staleCuts, silent] = await Promise.all([
       prisma.powerJob.findMany({
         where: { AND: [{ status: 'OPEN', beforeAt: { lt: new Date(t - STALE_JOB_HOURS * 3600_000) } }, scope] },
         select: { id: true, buildingName: true, beforeAt: true, createdBy: PERSON, zone: { select: { name: true } } },
@@ -48,8 +51,9 @@ export function createFieldTodayService({ now = () => new Date() } = {}) {
         orderBy: { decidedAt: 'asc' },
         take: 50,
       }),
+      silentTechnicians(new Date(t), silentWhere),
     ])
-    return { staleJobs, staleCuts }
+    return { staleJobs, staleCuts, silent }
   }
 
   async function pending(actor) {
@@ -61,7 +65,7 @@ export function createFieldTodayService({ now = () => new Date() } = {}) {
     return { fibreCuts, popReports }
   }
 
-  const badgeOf = (p, a) => (p ? p.fibreCuts + p.popReports : 0) + a.staleJobs.length + a.staleCuts.length
+  const badgeOf = (p, a) => (p ? p.fibreCuts + p.popReports : 0) + a.staleJobs.length + a.staleCuts.length + a.silent.length
 
   return {
     async summary(actor) {
@@ -70,7 +74,7 @@ export function createFieldTodayService({ now = () => new Date() } = {}) {
       const today = istTodayRange(t)
       const [p, a, started, finished, cuts] = await Promise.all([
         pending(actor),
-        attention(scope, t.getTime()),
+        attention(scope, t.getTime(), actor),
         prisma.powerJob.findMany({
           where: { AND: [{ beforeAt: today }, scope] },
           select: { id: true, buildingName: true, status: true, beforeAt: true, beforeCustomers: true, createdBy: PERSON, zone: { select: { name: true } } },
@@ -101,7 +105,7 @@ export function createFieldTodayService({ now = () => new Date() } = {}) {
     /** Just the number for the sidebar / menu badge. */
     async badge(actor) {
       const scope = scoped(actor)
-      const [p, a] = await Promise.all([pending(actor), attention(scope, now().getTime())])
+      const [p, a] = await Promise.all([pending(actor), attention(scope, now().getTime(), actor)])
       return { count: badgeOf(p, a) }
     },
   }

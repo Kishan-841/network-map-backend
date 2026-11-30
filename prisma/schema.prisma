@@ -162,6 +162,8 @@ model User {
   locationPoints          LocationPoint[]
   trackingEvents          TrackingEvent[]
   trackingDays            TrackingDay[]
+  staffPushTokens         StaffPushToken[]
+  trackingAlerts          TrackingAlert[]
   accompaniedVisits       VisitCompanion[]     @relation("VisitCompanionUser")
 
   /// Partner network — see partner-network.md
@@ -1950,4 +1952,35 @@ model TrackingDay {
 
   @@id([userId, day])
   @@index([day])
+}
+
+/// A staff member's phone for push notifications (staff app; owner 30 Nov 2026). "ExponentPushToken[...]".
+model StaffPushToken {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token      String   @unique
+  /// android | ios
+  platform   String
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+/// One silence of a technician (no location for 30 min in an open day) and who was told when —
+/// so a reminder is not sent twice. `since` = the last point (or Start day) before the silence.
+model TrackingAlert {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  since     DateTime
+  gpsOff    Boolean   @default(false)
+  techCount Int       @default(0)
+  techAt    DateTime?
+  headAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@unique([userId, since])
+  @@index([createdAt])
 }
