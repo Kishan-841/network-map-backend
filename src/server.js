@@ -11,6 +11,7 @@ import { complaintsRepository } from './modules/complaints/complaints.repository
 import { createSynnefoComplaintSource } from './lib/complaints/synnefo-source.js'
 import { attendanceService } from './modules/attendance/attendance.service.js'
 import { popMaintenanceService } from './modules/pop-maintenance/pop-maintenance.service.js'
+import { sweepOldTracking } from './modules/tracking/tracking.service.js'
 
 const server = createApp().listen(env.port, () => {
   console.log(`API listening on port ${env.port} (${env.nodeEnv})`)
@@ -62,6 +63,10 @@ if (process.env.NODE_ENV !== 'test') {
       .deleteOldPhotos()
       .then((r) => r.photos && console.log(`POP maintenance: removed ${r.files} old photo file(s)`))
       .catch((err) => console.error('POP maintenance photo clean-up failed:', err?.message))
+    // Technician location points after 90 days; each day's summary stays (spec 2026-11-30-technicians-07).
+    sweepOldTracking()
+      .then((r) => r.points && console.log(`Tracking: removed ${r.points} old location point(s)`))
+      .catch((err) => console.error('Tracking clean-up failed:', err?.message))
   }
   setTimeout(sweep, 60_000).unref()
   selfieTimer = setInterval(sweep, 24 * 3600_000)
