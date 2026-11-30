@@ -49,6 +49,16 @@ describe('staff phones register for notifications', () => {
   })
 })
 
+describe('a signed-out phone can still be forgotten', () => {
+  it('POST /staff-push-tokens/forget needs no sign-in, only the token itself', async () => {
+    await prisma.staffPushToken.create({ data: { userId: IDS.head, token: tok('f'), platform: 'android' } })
+    const r = await request(app).post('/api/v1/staff-push-tokens/forget').send({ token: tok('f') })
+    expect(r.status).toBe(200)
+    expect(await prisma.staffPushToken.count({ where: { token: tok('f') } })).toBe(0)
+    expect((await request(app).post('/api/v1/staff-push-tokens/forget').send({ token: 'nope' })).status).toBe(400)
+  })
+})
+
 describe('the silent-technician check', () => {
   const sent = []
   const push = { send: async (msgs) => (sent.push(...msgs), msgs.map(() => ({ status: 'ok' }))) }
