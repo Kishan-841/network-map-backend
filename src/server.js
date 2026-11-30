@@ -12,6 +12,7 @@ import { createSynnefoComplaintSource } from './lib/complaints/synnefo-source.js
 import { attendanceService } from './modules/attendance/attendance.service.js'
 import { popMaintenanceService } from './modules/pop-maintenance/pop-maintenance.service.js'
 import { sweepOldTracking } from './modules/tracking/tracking.service.js'
+import { createTrackingAlerts } from './modules/tracking/tracking-alerts.service.js'
 
 const server = createApp().listen(env.port, () => {
   console.log(`API listening on port ${env.port} (${env.nodeEnv})`)
@@ -67,6 +68,17 @@ if (process.env.NODE_ENV !== 'test') {
     sweepOldTracking()
       .then((r) => r.points && console.log(`Tracking: removed ${r.points} old location point(s)`))
       .catch((err) => console.error('Tracking clean-up failed:', err?.message))
+  }
+  // Silent technicians (no location for 30 min in an open day): push to them and their area head,
+  // every 5 minutes. TRACKING_ALERTS=off disables it (owner, 30 Nov 2026).
+  if (process.env.TRACKING_ALERTS !== 'off') {
+    const alerts = createTrackingAlerts()
+    const check = () =>
+      alerts
+        .run()
+        .then((r) => r.alerted && console.log(`Tracking alerts: ${r.alerted} silent technician(s) notified`))
+        .catch((err) => console.error('Tracking alerts failed:', err?.message))
+    setInterval(check, 5 * 60_000).unref()
   }
   setTimeout(sweep, 60_000).unref()
   selfieTimer = setInterval(sweep, 24 * 3600_000)

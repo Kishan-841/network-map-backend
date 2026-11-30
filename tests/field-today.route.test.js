@@ -67,7 +67,8 @@ describe('GET /field-today', () => {
     expect(ids(d.attention.staleJobs)).not.toContain(pjFresh.id)
     expect(ids(d.attention.staleCuts)).toEqual(expect.arrayContaining([cutStale.id]))
     expect(d.attention.staleCuts.length).toBeGreaterThanOrEqual(1)
-    expect(d.badge).toBe(d.pending.fibreCuts + d.pending.popReports + d.attention.staleJobs.length + d.attention.staleCuts.length)
+    expect(Array.isArray(d.attention.silent)).toBe(true)
+    expect(d.badge).toBe(d.pending.fibreCuts + d.pending.popReports + d.attention.staleJobs.length + d.attention.staleCuts.length + d.attention.silent.length)
   })
   it('area head: only their team; no approvals (admin decides); badge = stale items', async () => {
     const d = (await get(IDS.head)).body.data
