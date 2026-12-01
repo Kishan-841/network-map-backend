@@ -89,6 +89,16 @@ describe('the silent-technician check', () => {
     await at(T(12, 40)).run({ only: [IDS.other] })
     expect(to('h').filter((m) => m.data.userId === IDS.other).at(-1).title).toBe(`${IDS.other}’s GPS is off`)
   })
+  it('a push Expo refuses (e.g. no FCM key yet) is not counted as sent — the next check tries again', async () => {
+    await prisma.trackingAlert.deleteMany({ where: { userId: IDS.tech } })
+    const refused = { send: async (msgs) => msgs.map(() => ({ status: 'error', message: 'no FCM key', details: { error: 'InvalidCredentials' } })) }
+    await createTrackingAlerts({ push: refused, now: () => T(13, 0) }).run({ only: [IDS.tech] })
+    expect(await prisma.trackingAlert.count({ where: { userId: IDS.tech } })).toBe(0)
+    const before = sent.length
+    await at(T(13, 5)).run({ only: [IDS.tech] })
+    expect(sent.length).toBeGreaterThan(before)
+    expect(await prisma.trackingAlert.count({ where: { userId: IDS.tech } })).toBe(1)
+  })
   it('a phone the service says is gone is forgotten', async () => {
     const gone = { send: async (msgs) => msgs.map(() => ({ status: 'error', details: { error: 'DeviceNotRegistered' } })) }
     await prisma.trackingAlert.deleteMany({ where: { userId: IDS.tech } })

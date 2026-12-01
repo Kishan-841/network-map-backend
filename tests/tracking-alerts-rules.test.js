@@ -30,6 +30,9 @@ describe('who is told, and when', () => {
     expect(alertPlan(a, since, T(12, 2))).toEqual({ technician: true, areaHead: false })
     expect(alertPlan({ ...a, techCount: 3, techAt: T(12, 30) }, since, T(13, 30))).toEqual({ technician: false, areaHead: false })
   })
+  it('a technician part that never got through is tried again; a delivered area-head part is not', () => {
+    expect(alertPlan({ since, techCount: 0, techAt: null, headAt: T(11, 31) }, since, T(11, 36))).toEqual({ technician: true, areaHead: false })
+  })
   it('wording: GPS off when the phone said so', () => {
     expect(alertText({ name: 'Ravi Kumar', since, gpsOff: false }).areaHead).toEqual({ title: 'No location from Ravi Kumar', body: 'Nothing since 11:00. Their phone may be off, or Gazon stopped.' })
     expect(alertText({ name: 'Ravi Kumar', since, gpsOff: true }).areaHead.title).toBe('Ravi Kumar’s GPS is off')
