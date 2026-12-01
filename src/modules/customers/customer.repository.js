@@ -15,6 +15,18 @@ export const customerRepository = {
   findById: (id) =>
     prisma.customer.findUnique({ where: { id }, include: { wing: { select: { id: true, name: true } } } }),
 
+  /** One customer with the building fields its page shows and its read rule needs — no full building load. */
+  findWithBuilding: (id) =>
+    prisma.customer.findUnique({
+      where: { id },
+      include: {
+        wing: { select: { id: true, name: true } },
+        building: {
+          select: { id: true, buildingName: true, latitude: true, longitude: true, zoneId: true, createdById: true, source: true, permissionApproval: true },
+        },
+      },
+    }),
+
   /** The building's located wings, for the wing picker and the list's grouping. */
   listWings: (buildingId) =>
     prisma.buildingWing.findMany({

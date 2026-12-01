@@ -102,12 +102,21 @@ export function createCustomerService({
    * rule, so an out-of-scope customer reads as the same 404 a building does.
    * The building's name rides along so the page needs no second request.
    */
+  /**
+   * The customer if the actor may read its building, else 404. Checked on the building fields the
+   * customer row brings along — it used to load the whole building (photos, boundary, OLT…) and
+   * throw it away, before every customer page and live check (audit, 1 Dec 2026).
+   */
+  async function readableCustomer(id, actor) {
+    const [customer, canRead] = await Promise.all([customerRepository.findWithBuilding(id), buildingService.readScope(actor)])
+    if (!customer?.building || !canRead(customer.building)) throw ApiError.notFound('Customer not found')
+    return customer
+  }
+
   async function getCustomer(id, actor) {
-    const customer = await customerRepository.findById(id)
-    if (!customer) throw ApiError.notFound('Customer not found')
-    const building = await buildingService.getBuilding(customer.buildingId, actor)
-    const wings = await customerRepository.listWings(customer.buildingId)
-    const down = await downOlts() // cached, never fatal
+    const { building, ...customer } = await readableCustomer(id, actor)
+    // Side by side, not one after another.
+    const [wings, down] = await Promise.all([customerRepository.listWings(customer.buildingId), downOlts()]) // downOlts: cached, never fatal
     return {
       ...customer,
       wing: customer.wing ?? null,
@@ -231,10 +240,12 @@ export function createCustomerService({
   }
 
   async function getCustomerConnection(id, actor) {
-    const customer = await getCustomer(id, actor) // 404 out of scope
+    // Only the scope check — not the whole customer page again (wings, OLT list…).
+    const customer = await readableCustomer(id, actor) // 404 out of scope
     const optical = getOpticalLookup()
     if (!optical?.enabled) return { enabled: false }
     const [connection, down] = await Promise.all([connectionOf(optical, customer.username), downOlts()])
+    // Saved first: the same-PON counts below include this customer's fresh state.
     await saveSnapshots([[customer.id, connection]])
     const samePon = await samePonOf(customer, connection, down, actor)
     return { enabled: true, connection: view(withReachability(connection, down), actor), samePon }
