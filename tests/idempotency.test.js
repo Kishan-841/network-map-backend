@@ -21,7 +21,8 @@ function appWith() {
   return { app, count: () => n }
 }
 const send = (app, path, key, auth = 'Bearer a') => {
-  const r = request(app).post(path).set('Authorization', auth)
+  const r = request(app).post(path)
+  if (auth) r.set('Authorization', auth)
   return key ? r.set('Idempotency-Key', key) : r
 }
 
@@ -49,5 +50,11 @@ describe('idempotency middleware', () => {
     await send(app, '/fail', 'k4')
     await send(app, '/fail', 'k4')
     expect(count()).toBe(6)
+  })
+  it('never for a request without a sign-in (login, OTP): anonymous callers would share one bucket', async () => {
+    const { app, count } = appWith()
+    await send(app, '/things', 'k5', null)
+    await send(app, '/things', 'k5', null)
+    expect(count()).toBe(2)
   })
 })

@@ -9,7 +9,7 @@ import { prisma } from '../src/lib/prisma.js'
 // mid-week (and their unsent route points are never lost) — audit, 1 Dec 2026.
 const app = createApp()
 const ID = `renew-${Date.now()}`
-const token = (opts = {}) => jwt.sign({ sub: ID, role: 'TECHNICIAN' }, env.jwtSecret, { audience: 'staff', expiresIn: '1h', ...opts })
+const token = (opts = {}, claims = {}) => jwt.sign({ sub: ID, role: 'TECHNICIAN', ...claims }, env.jwtSecret, { audience: 'staff', expiresIn: '1h', ...opts })
 
 beforeAll(async () => {
   await prisma.user.create({ data: { id: ID, name: ID, email: `${ID}@t.local`, passwordHash: 'x', role: 'TECHNICIAN' } })
@@ -27,6 +27,14 @@ describe('POST /auth/renew', () => {
     const p = jwt.verify(r.body.data.token, env.jwtSecret, { audience: 'staff' })
     expect(p.sub).toBe(ID)
     expect(p.exp * 1000).toBeGreaterThan(Date.now() + 2 * 86400_000)
+  })
+  it('keeps the first sign-in time, and refuses after 30 days so renewal never lasts forever', async () => {
+    const first = Math.floor(Date.now() / 1000) - 3 * 86400
+    const r = await request(app).post('/api/v1/auth/renew').set('Authorization', `Bearer ${token({}, { authTime: first })}`)
+    expect(jwt.decode(r.body.data.token).authTime).toBe(first)
+    const old = Math.floor(Date.now() / 1000) - 31 * 86400
+    const late = await request(app).post('/api/v1/auth/renew').set('Authorization', `Bearer ${token({}, { authTime: old })}`)
+    expect(late.status).toBe(401)
   })
   it('refuses an expired token and a deactivated person', async () => {
     const old = token({ expiresIn: -10 })

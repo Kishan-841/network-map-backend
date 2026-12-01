@@ -20,9 +20,13 @@ export function idempotency({ now = () => Date.now() } = {}) {
 
   return async (req, res, next) => {
     const key = req.method === 'POST' ? req.get('Idempotency-Key') : null
-    if (!key || key.length > 100) return next()
-    const who = createHash('sha256').update(req.get('Authorization') ?? '').digest('hex').slice(0, 16)
-    const id = `${who}:${req.originalUrl}:${key}`
+    const auth = req.get('Authorization')
+    // Signed-in requests only (security review, 1 Dec 2026): without a sign-in every caller would
+    // share one bucket, and sign-in answers carry tokens. The same key with a different JSON body
+    // is a different request.
+    if (!key || key.length > 100 || !auth || /^\/api\/v1\/(auth|partner-auth)\//.test(req.originalUrl)) return next()
+    const hash = (v) => createHash('sha256').update(v).digest('hex').slice(0, 16)
+    const id = `${hash(auth)}:${req.originalUrl}:${hash(JSON.stringify(req.body ?? null))}:${key}`
 
     let entry = seen.get(id)
     if (entry?.wait) await entry.wait.catch(() => {})
