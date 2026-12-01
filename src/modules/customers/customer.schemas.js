@@ -116,6 +116,8 @@ export const listAllQuerySchema = z.object({
   sort: filterEnum(['name', 'expiry', 'signal', 'checked']).transform((v) => v ?? 'name'),
   page: pageInt(10_000).transform((v) => v ?? 1),
   pageSize: pageInt(100).transform((v) => v ?? 50),
+  // '0': no facets — the phone keeps one copy for 10 minutes instead of one per page.
+  facets: filterEnum(['0', '1']),
 })
 
 /** The import preview asks about every distinct building name in the file. */

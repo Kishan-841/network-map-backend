@@ -30,4 +30,13 @@ describe('cachedFor', () => {
     await expect(flaky()).rejects.toThrow('db down')
     expect(await flaky()).toBe('ok')
   })
+  it('with a stamp: any change to the stamp (a building edited, added, deleted) reloads at once', async () => {
+    let stamp = 'v1'
+    let calls = 0
+    const get = cachedFor(async () => ++calls, 30_000, () => 0, async () => stamp)
+    expect(await get()).toBe(1)
+    expect(await get()).toBe(1)
+    stamp = 'v2' // security review, 1 Dec 2026: a zone change must not leave old scope for 30 s
+    expect(await get()).toBe(2)
+  })
 })

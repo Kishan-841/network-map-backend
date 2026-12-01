@@ -529,6 +529,9 @@ export function createCustomerService({
     const pageSize = query.pageSize ?? 50
     const and = (extra) => ({ AND: [where, extra] })
 
+    // facets=0: the four whole-scope distinct lists are skipped (audit, 1 Dec 2026).
+    const withFacets = query.facets !== '0'
+    const facet = (field) => (withFacets ? customerRepository.distinctValues(field, scopeWhere) : null)
     const [rows, total, byState, weak, expiring7d, oltDownCount, networkZones, operators, billingStatuses, planNames] =
       await Promise.all([
         customerRepository.listPage({
@@ -542,10 +545,10 @@ export function createCustomerService({
         customerRepository.count(and({ connWeak: true })),
         customerRepository.count(and(expiryWhere('7d', now))),
         oltDown ? customerRepository.count(and(oltDown)) : 0,
-        customerRepository.distinctValues('networkZone', scopeWhere),
-        customerRepository.distinctValues('operator', scopeWhere),
-        customerRepository.distinctValues('status', scopeWhere),
-        customerRepository.distinctValues('planName', scopeWhere),
+        facet('networkZone'),
+        facet('operator'),
+        facet('status'),
+        facet('planName'),
       ])
 
     const zones = new Map()
@@ -565,7 +568,7 @@ export function createCustomerService({
         weak,
         expiring7d,
       },
-      facets: {
+      facets: !withFacets ? null : {
         zones: [...zones.values()]
           .map((z) => ({ id: z.id, name: z.name }))
           .sort((a, b) => a.name.localeCompare(b.name)),

@@ -103,7 +103,15 @@ export const customerRepository = {
         zone: { select: { id: true, name: true } },
       },
       orderBy: [{ buildingName: 'asc' }, { id: 'asc' }],
-    }), SCOPE_CACHE_MS),
+    }),
+    SCOPE_CACHE_MS,
+    Date.now,
+    // Re-read the moment any building changes (zone, approval, owner, added, deleted).
+    async () => {
+      const r = await prisma.building.aggregate({ _max: { updatedAt: true }, _count: { _all: true } })
+      return `${r._max.updatedAt?.getTime() ?? 0}:${r._count._all}`
+    },
+  ),
 
   /** One page (or the export's first `take`) of the filtered list. */
   listPage: ({ where, orderBy, skip, take }) =>
