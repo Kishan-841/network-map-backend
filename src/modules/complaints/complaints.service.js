@@ -195,5 +195,12 @@ export function createComplaintsService({
     return (await repo.getSyncState(SYNC_ID)) ?? { id: SYNC_ID, state: 'NEVER' }
   }
 
-  return { listComplaints, getComplaint, syncStatus }
+  /** The tab badge: open complaints (pending + waiting) in scope — one count, every minute per user. */
+  async function openCount(actor) {
+    const ids = (await scopedBuildings(actor)).map((b) => b.id)
+    if (!ids.length) return { open: 0 }
+    return { open: await repo.count({ customer: { buildingId: { in: ids } }, status: { in: OPEN_STATUSES } }) }
+  }
+
+  return { listComplaints, getComplaint, syncStatus, openCount }
 }

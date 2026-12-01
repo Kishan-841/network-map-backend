@@ -1,5 +1,8 @@
+import { cachedFor } from '../../lib/ttl-cache.js'
 import { prisma } from '../../lib/prisma.js'
 import { NO_CONNECTION } from '../../lib/olt-optical.js'
+
+const SCOPE_CACHE_MS = Number(process.env.SCOPE_CACHE_MS ?? 30_000)
 
 export const customerRepository = {
   listByBuilding: (buildingId) =>
@@ -85,7 +88,9 @@ export const customerRepository = {
    * read rule needs (readScope + isVisibleBuilding) and the names the list's
    * pickers show. One query; the scope is applied in memory by the service.
    */
-  listBuildingsWithCustomers: () =>
+  // Read on every complaints/customers request and the badge (every minute per user): shared for
+  // SCOPE_CACHE_MS (30 s; 0 in tests). Each caller still filters it by their own read rule.
+  listBuildingsWithCustomers: cachedFor(() =>
     prisma.building.findMany({
       where: { customers: { some: {} } },
       select: {
@@ -98,7 +103,7 @@ export const customerRepository = {
         zone: { select: { id: true, name: true } },
       },
       orderBy: [{ buildingName: 'asc' }, { id: 'asc' }],
-    }),
+    }), SCOPE_CACHE_MS),
 
   /** One page (or the export's first `take`) of the filtered list. */
   listPage: ({ where, orderBy, skip, take }) =>

@@ -44,6 +44,7 @@ const handle = (fn) => async (req, res, next) => {
 
 export const complaintsController = {
   list: handle((req) => complaintsService.listComplaints(req.validatedQuery, req.user)),
+  openCount: handle((req) => complaintsService.openCount(req.user)),
   get: handle((req) => complaintsService.getComplaint(req.params.id, req.user)),
   syncStatus: handle(() => complaintsService.syncStatus()),
 }

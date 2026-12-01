@@ -13,6 +13,9 @@ complaintRoutes.use(requireAuth)
 
 complaintRoutes.get('/', validateQuery(listQuerySchema), complaintsController.list)
 
+// The tab badge (audit, 1 Dec 2026): one count instead of the whole list every minute.
+complaintRoutes.get('/open-count', complaintsController.openCount)
+
 // Before '/:id' so "sync-status" is not read as a complaint id.
 complaintRoutes.get('/sync-status', requireRole('ADMIN'), complaintsController.syncStatus)
 
