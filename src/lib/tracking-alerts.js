@@ -29,6 +29,7 @@ export function silenceOf({ day, lastAt, now }) {
 /** `alert`: what was already sent for this silence ({ techCount, techAt, headAt }) or null. */
 export function alertPlan(alert, since, now) {
   if (!alert) return { technician: true, areaHead: true }
+  if (!alert.techAt) return { technician: true, areaHead: !alert.headAt }
   const remind = alert.techCount < MAX_TECH_ALERTS && now - new Date(alert.techAt) >= REMIND_MIN * 60_000
   return { technician: remind, areaHead: !alert.headAt }
 }

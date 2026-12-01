@@ -37,14 +37,20 @@ export async function silentTechnicians(now, where = {}) {
 }
 
 export function createTrackingAlerts({ push = getPush(), now = () => new Date() } = {}) {
+  /**
+   * true when someone was told — Expo accepted at least one message — or there is no phone to tell.
+   * A refused push (e.g. no FCM key on the Expo project yet) is NOT told: the next check retries.
+   */
   async function sendTo(userIds, msg) {
     const tokens = await prisma.staffPushToken.findMany({ where: { userId: { in: userIds } }, select: { token: true } })
-    if (!tokens.length) return 0
+    if (!tokens.length) return true
     const messages = tokens.map((t) => ({ to: t.token, channelId: CHANNEL, ...msg }))
     const tickets = await push.send(messages)
     const gone = tickets.flatMap((t, i) => (t?.status === 'error' && t.details?.error === 'DeviceNotRegistered' ? [messages[i].to] : []))
     if (gone.length) await prisma.staffPushToken.deleteMany({ where: { token: { in: gone } } })
-    return messages.length
+    const refused = tickets.find((t) => t?.status === 'error' && t.details?.error !== 'DeviceNotRegistered')
+    if (refused) console.error('Tracking alert push refused:', refused.details?.error, refused.message)
+    return tickets.some((t) => t?.status === 'ok')
   }
 
   return {
@@ -62,18 +68,22 @@ export function createTrackingAlerts({ push = getPush(), now = () => new Date() 
         const gpsOff = (await prisma.trackingEvent.count({ where: { userId: r.user.id, kind: 'GPS_OFF', at: { gt: s.since } } })) > 0
         const text = alertText({ name: r.user.name, since: s.since, gpsOff })
         const data = { kind: 'tracking-silent', userId: r.user.id }
+        let techTold = false
+        let headTold = false
         try {
-          if (plan.technician) await sendTo([r.user.id], { ...text.technician, data })
-          if (plan.areaHead && r.user.managerId) await sendTo([r.user.managerId], { ...text.areaHead, data })
+          if (plan.technician) techTold = await sendTo([r.user.id], { ...text.technician, data })
+          if (plan.areaHead) headTold = r.user.managerId ? await sendTo([r.user.managerId], { ...text.areaHead, data }) : true
         } catch (err) {
           // The push service is down: try again on the next run (nothing is recorded as sent).
           console.error('Tracking alert push failed:', err?.message)
           continue
         }
+        // Only what was really told is recorded; the rest is retried on the next check.
+        if (!techTold && !headTold) continue
         await prisma.trackingAlert.upsert({
           where: { userId_since: { userId: r.user.id, since: s.since } },
-          create: { userId: r.user.id, since: s.since, gpsOff, techCount: 1, techAt: t, headAt: plan.areaHead ? t : null },
-          update: { gpsOff, ...(plan.technician && { techCount: { increment: 1 }, techAt: t }), ...(plan.areaHead && { headAt: t }) },
+          create: { userId: r.user.id, since: s.since, gpsOff, techCount: techTold ? 1 : 0, techAt: techTold ? t : null, headAt: headTold ? t : null },
+          update: { gpsOff, ...(techTold && { techCount: { increment: 1 }, techAt: t }), ...(headTold && { headAt: t }) },
         })
         alerted += 1
       }
