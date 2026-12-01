@@ -107,7 +107,13 @@ export const complaintsRepository = {
           select: {
             id: true, name: true, username: true, mobile: true, buildingId: true, connState: true, connCheckedAt: true,
             wing: { select: { id: true, name: true } },
-            building: { select: { id: true, buildingName: true, latitude: true, longitude: true, zone: { select: { id: true, name: true } } } },
+            // The read-rule fields come along so the service checks scope without loading the building.
+            building: {
+              select: {
+                id: true, buildingName: true, latitude: true, longitude: true, zone: { select: { id: true, name: true } },
+                zoneId: true, createdById: true, source: true, permissionApproval: true,
+              },
+            },
           },
         },
         events: { orderBy: { at: 'desc' } },

@@ -226,7 +226,8 @@ export function createBuildingService({ buildingRepository, storage, userReposit
    * an unrecognised role sees nothing.
    */
   async function readScope(actor) {
-    const assignedZoneIds = readsByZone(actor?.role) ? await userRepository.assignedZoneIds(actor.id) : []
+    // requireAuth already loaded the signed-in person's zones (req.user.zoneIds): no second query.
+    const assignedZoneIds = readsByZone(actor?.role) ? (actor.zoneIds ?? (await userRepository.assignedZoneIds(actor.id))) : []
     return (building) => {
       // A society-permission row is the executive's own and the admin's —
       // hidden from every other role, even ones that read the whole registry —
