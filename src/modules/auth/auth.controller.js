@@ -10,6 +10,7 @@ const authService = createAuthService({ userRepository })
 // Auth events can't use the audit middleware — the user isn't known until
 // login resolves — so they log explicitly. recordLog is fire-and-forget.
 export const authController = {
+  renew: (actor) => authService.renew(actor),
   async login(req, res, next) {
     const base = {
       module: 'Auth',

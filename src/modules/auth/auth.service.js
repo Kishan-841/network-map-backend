@@ -8,6 +8,8 @@ export function toPublicUser(user) {
   return publicUser
 }
 
+const signStaff = (user) => jwt.sign({ sub: user.id, role: user.role }, env.jwtSecret, { audience: 'staff', expiresIn: env.jwtExpiresIn })
+
 export function createAuthService({ userRepository }) {
   return {
     async login({ email, password }) {
@@ -21,11 +23,12 @@ export function createAuthService({ userRepository }) {
         throw ApiError.unauthorized('Invalid email or password')
       }
 
-      const token = jwt.sign({ sub: user.id, role: user.role }, env.jwtSecret, {
-        audience: 'staff',
-        expiresIn: env.jwtExpiresIn,
-      })
-      return { token, user: toPublicUser(user) }
+      return { token: signStaff(user), user: toPublicUser(user) }
+    },
+
+    /** A fresh token for someone already signed in (requireAuth checked them: valid token, active). */
+    renew(actor) {
+      return { token: signStaff(actor) }
     },
   }
 }

@@ -9,4 +9,6 @@ export const authRoutes = Router()
 
 authRoutes.post('/login', loginLimiter, validateBody(loginSchema), authController.login)
 authRoutes.post('/logout', requireAuth, authController.logout)
+// The staff app renews its sign-in while it still works (audit, 1 Dec 2026).
+authRoutes.post('/renew', requireAuth, (req, res) => res.json({ success: true, data: authController.renew(req.user) }))
 authRoutes.get('/me', requireAuth, authController.me)

@@ -1,6 +1,7 @@
 import path from 'node:path'
 import express from 'express'
 import cors from 'cors'
+import { idempotency } from './middleware/idempotency.js'
 import compression from 'compression'
 import { slowRequestLog } from './middleware/slow-request-log.js'
 import { buildCorsOrigin } from './lib/cors-origin.js'
@@ -87,6 +88,8 @@ export function createApp() {
   // A customer billing sheet is up to 1,000 rows with long addresses.
   app.use('/api/v1/customers/import', express.json({ limit: '5mb' }))
   app.use(express.json({ limit: '1mb' }))
+  // A retried POST with the same Idempotency-Key gets the first answer (staff app uploads).
+  app.use(idempotency())
 
   app.get('/api/v1/health', (req, res) => {
     res.json({ success: true, data: { status: 'ok' } })

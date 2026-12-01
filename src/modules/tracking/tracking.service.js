@@ -39,30 +39,40 @@ async function recomputeDay(userId, day) {
 
 const emptyDay = (date) => ({ date, pointCount: 0, distanceMeters: 0, firstAt: null, lastAt: null, places: [], gaps: [] })
 
+/** A phone clock this far off is corrected (2 min: below that it is just the network delay). */
+const SKEW_MS = 2 * 60_000
+
 export function createTrackingService({ now = () => new Date() } = {}) {
-  function checkTimes(list) {
+  /**
+   * Keep what can be saved, skip the rest: one bad item used to refuse the whole upload, and the
+   * phone then re-sent that same batch forever (audit, 1 Dec 2026). A phone whose clock is wrong
+   * sends `sentAt` (its own "now"); every time is shifted by that difference first.
+   */
+  function usable(list, shift) {
     const t = now().getTime()
-    for (const x of list) {
-      const at = new Date(x.at).getTime()
-      if (Number.isNaN(at) || at > t + FUTURE_SLACK_MS || at < t - MAX_AGE_MS) throw ApiError.badRequest('A point time is in the future or older than 3 days')
-    }
+    return list
+      .map((x) => ({ ...x, at: new Date(new Date(x.at).getTime() + shift) }))
+      .filter((x) => !Number.isNaN(x.at.getTime()) && x.at.getTime() <= t + FUTURE_SLACK_MS && x.at.getTime() >= t - MAX_AGE_MS)
   }
 
   return {
-    async savePoints(actor, { points = [], events = [] }) {
+    async savePoints(actor, { points = [], events = [], sentAt }) {
       if (actor?.role !== 'TECHNICIAN') throw ApiError.forbidden('Only technicians send their location')
-      checkTimes(points)
-      checkTimes(events)
+      const off = sentAt ? now().getTime() - new Date(sentAt).getTime() : 0
+      const shift = Number.isFinite(off) && Math.abs(off) > SKEW_MS ? off : 0
+      const okPoints = usable(points, shift)
+      const okEvents = usable(events, shift)
+      const skipped = points.length - okPoints.length + events.length - okEvents.length
       const [p] = await prisma.$transaction([
         prisma.locationPoint.createMany({
-          data: points.map((x) => ({ userId: actor.id, at: new Date(x.at), latitude: x.latitude, longitude: x.longitude, accuracy: x.accuracy ?? null })),
+          data: okPoints.map((x) => ({ userId: actor.id, at: x.at, latitude: x.latitude, longitude: x.longitude, accuracy: x.accuracy ?? null })),
           skipDuplicates: true,
         }),
-        prisma.trackingEvent.createMany({ data: events.map((e) => ({ userId: actor.id, at: new Date(e.at), kind: e.kind })), skipDuplicates: true }),
+        prisma.trackingEvent.createMany({ data: okEvents.map((e) => ({ userId: actor.id, at: e.at, kind: e.kind })), skipDuplicates: true }),
       ])
-      const days = [...new Set([...points, ...events].map((x) => istDay(new Date(x.at))))]
+      const days = [...new Set([...okPoints, ...okEvents].map((x) => istDay(x.at)))]
       for (const day of days) await recomputeDay(actor.id, day)
-      return { saved: p.count, days }
+      return { saved: p.count, skipped, days }
     },
 
     /** Each technician this person follows, with their last point and today's summary. */

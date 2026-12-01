@@ -44,9 +44,27 @@ describe('POST /tracking/points', () => {
     expect((await post(IDS.se, { points: P })).status).toBe(403)
     expect((await post(IDS.head, { points: P })).status).toBe(403)
   })
-  it('refuses times in the future or older than 3 days', async () => {
-    expect((await post(IDS.tech, { points: [{ ...P[0], at: new Date(Date.now() + 3600_000).toISOString() }] })).status).toBe(400)
-    expect((await post(IDS.tech, { points: [{ ...P[0], at: ago(5 * 24 * 60) }] })).status).toBe(400)
+  it('skips points in the future or older than 3 days, keeps the rest (one bad item must not block the queue)', async () => {
+    const good = { at: ago(200), latitude: 18.6, longitude: 73.9, accuracy: 10 }
+    const r = await post(IDS.tech2, { points: [{ ...P[0], at: new Date(Date.now() + 3600_000).toISOString() }, { ...P[0], at: ago(5 * 24 * 60) }, good], events: [{ at: ago(6 * 24 * 60), kind: 'GPS_OFF' }] })
+    expect(r.status).toBe(201)
+    expect(r.body.data).toMatchObject({ saved: 1, skipped: 3 })
+    expect(await prisma.locationPoint.count({ where: { userId: IDS.tech2, at: new Date(good.at) } })).toBe(1)
+    expect(await prisma.trackingEvent.count({ where: { userId: IDS.tech2 } })).toBe(0)
+    await prisma.locationPoint.deleteMany({ where: { userId: IDS.tech2 } })
+    await prisma.trackingDay.deleteMany({ where: { userId: IDS.tech2 } })
+  })
+  it("corrects a phone clock that is wrong by the gap between the phone's sentAt and the server", async () => {
+    // Phone clock 20 minutes fast: its "now" and its point times are 20 min ahead.
+    const fast = (min) => new Date(Date.now() + 20 * 60_000 - min * 60_000).toISOString()
+    const r = await post(IDS.tech2, { sentAt: fast(0), points: [{ at: fast(10), latitude: 18.6, longitude: 73.9, accuracy: 10 }], events: [{ at: fast(5), kind: 'GPS_OFF' }] })
+    expect(r.body.data).toMatchObject({ saved: 1, skipped: 0 })
+    const [pt] = await prisma.locationPoint.findMany({ where: { userId: IDS.tech2 } })
+    expect(Math.abs(pt.at.getTime() - (Date.now() - 10 * 60_000))).toBeLessThan(15_000)
+    expect(await prisma.trackingEvent.count({ where: { userId: IDS.tech2 } })).toBe(1)
+    await prisma.locationPoint.deleteMany({ where: { userId: IDS.tech2 } })
+    await prisma.trackingEvent.deleteMany({ where: { userId: IDS.tech2 } })
+    await prisma.trackingDay.deleteMany({ where: { userId: IDS.tech2 } })
   })
   it('saves, and a re-send of the same points is harmless', async () => {
     const r = await post(IDS.tech, { points: P })
