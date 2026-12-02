@@ -1,3 +1,4 @@
+import { createEnquirySync } from './modules/enquiries/enquiry-sync.js'
 import { createApp } from './app.js'
 import { env } from './config/env.js'
 import { prisma } from './lib/prisma.js'
@@ -50,6 +51,15 @@ if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test' && env.complai
   console.log(`Complaint sync from Synnefo: on (every ${Math.round(env.complaints.intervalMs / 1000)} s)`)
 }
 
+// Open enquiries from Synnefo (2 Dec 2026, spec 2026-12-02-synnefo-enquiries-design): every 15 min,
+// first pass after 60 s. ENQUIRY_SYNC=off disables it. Shares the Synnefo client's session and queue.
+let enquirySync = null
+if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test' && process.env.ENQUIRY_SYNC !== 'off') {
+  enquirySync = createEnquirySync({ client: getSynnefoClient() })
+  enquirySync.start()
+  console.log('Enquiry sync from Synnefo: on (every 15 min)')
+}
+
 // Attendance selfies are hard-deleted after 2 months (spec 2026-11-27-technicians-02):
 // once a minute after boot, then daily. Never in tests.
 let selfieTimer = null
@@ -91,6 +101,7 @@ async function shutdown(signal) {
   console.log(`${signal} received — shutting down`)
   oltSync?.stop()
   complaintPoller?.stop()
+  enquirySync?.stop()
   if (selfieTimer) clearInterval(selfieTimer)
   if (syncStarted) syncQueue.stop()
   server.close(async () => {

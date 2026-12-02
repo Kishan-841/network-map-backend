@@ -1984,3 +1984,36 @@ model TrackingAlert {
   @@unique([userId, since])
   @@index([createdAt])
 }
+
+/// Open connection enquiries copied from Synnefo's "Enquiry Management" grid every 15 min
+/// (spec docs/superpowers/specs/2026-12-02-synnefo-enquiries-design.md). Read-only mirror: a row is
+/// removed when a complete pass no longer finds it (completed, dead end or deleted in Synnefo).
+model SynnefoEnquiry {
+  id                String    @id @default(cuid())
+  /// "ENQ-130908"
+  externalNo        String    @unique
+  stageCode         Int
+  stageText         String
+  subCategory       String?
+  customerName      String?
+  mobile            String?
+  pinCode           String?
+  address           String?
+  building          String?
+  connectionsNeeded String?
+  /// Synnefo's zone name — matched to our Zone names (folded) when read.
+  zoneName          String?
+  leadSource        String?
+  followUpAt        DateTime?
+  lastUpdateAt      DateTime?
+  createdOnAt       DateTime?
+  salesExecutive    String?
+  salesTl           String?
+  /// When the last pass saw it.
+  seenAt            DateTime
+  updatedAt         DateTime  @updatedAt
+
+  @@index([zoneName])
+  @@index([stageCode])
+  @@index([lastUpdateAt])
+}
