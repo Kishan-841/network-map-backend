@@ -2009,7 +2009,7 @@ model SynnefoEnquiry {
   createdOnAt       DateTime?
   salesExecutive    String?
   salesTl           String?
-  /// When the last pass saw it.
+  /// When a pass last wrote it (new or changed); unchanged rows are not rewritten (2 Dec 2026).
   seenAt            DateTime
   updatedAt         DateTime  @updatedAt
 
