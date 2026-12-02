@@ -13,6 +13,8 @@ const as = (id) => ['Authorization', `Bearer ${jwt.sign({ sub: id }, env.jwtSecr
 const get = (who, q = {}) => request(app).get('/api/v1/enquiries').query(q).set(...as(who))
 const P = `ENQ-R${String(Date.now()).slice(-6)}`
 const NO = (n) => `${P}${n}`
+// tests/enquiry-sync.test.js runs in parallel; a sync pass removes rows seen before it — not these.
+const FAR = new Date('2099-01-01T00:00:00Z')
 let zA, zB
 const enq = {}
 
@@ -27,7 +29,7 @@ beforeAll(async () => {
   await user(IDS.se, 'SALES_EXECUTIVE', zA.id)
   const make = (n, zoneName, over = {}) =>
     prisma.synnefoEnquiry.create({
-      data: { externalNo: NO(n), stageCode: 0, stageText: 'New Inquiry', customerName: `Cust ${n}`, mobile: `90000000${n}`, zoneName, seenAt: new Date(), ...over },
+      data: { externalNo: NO(n), stageCode: 0, stageText: 'New Inquiry', customerName: `Cust ${n}`, mobile: `90000000${n}`, zoneName, seenAt: FAR, ...over },
     })
   // Synnefo spells zones its own way: upper case, extra space.
   enq.a1 = await make(1, `${S.toUpperCase()} NANDED CITY `, { lastUpdateAt: new Date('2026-12-02T05:00:00Z'), subCategory: 'Not Interested' })
@@ -49,7 +51,7 @@ describe('zone matching is never loose (security review, 2 Dec 2026)', () => {
     const z = await prisma.zone.create({ data: { name: `--${S}`.replace(/[a-z0-9]/gi, '-'), city: 'Test' } })
     const u = `${S}-tech-dash`
     await prisma.user.create({ data: { id: u, name: u, email: `${u}@t.local`, passwordHash: 'x', role: 'TECHNICIAN', assignedZones: { connect: { id: z.id } } } })
-    const e = await prisma.synnefoEnquiry.create({ data: { externalNo: `${P}9`, stageCode: 0, stageText: 'New Inquiry', zoneName: '--', seenAt: new Date() } })
+    const e = await prisma.synnefoEnquiry.create({ data: { externalNo: `${P}9`, stageCode: 0, stageText: 'New Inquiry', zoneName: '--', seenAt: FAR } })
     try {
       expect(nos(await get(u))).toEqual([])
     } finally {

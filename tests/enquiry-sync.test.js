@@ -4,9 +4,9 @@ import { createEnquirySync, ENQUIRY_SYNC_ID } from '../src/modules/enquiries/enq
 import { ENQUIRY_OPEN_STAGES } from '../src/lib/synnefo/client.js'
 import { SynnefoLoginError } from '../src/lib/synnefo/errors.js'
 
-// The enquiry mirror (spec 2026-12-02-synnefo-enquiries-design). NOTE: a complete pass removes
-// every row it did not see — this test owns SynnefoEnquiry on the dev DB while it runs (the real
-// sync refills it within 15 minutes).
+// The enquiry mirror (spec 2026-12-02-synnefo-enquiries-design). A complete pass removes every row
+// it did not see (seenAt before the pass) — the real mirror's rows on the dev DB go too (the real sync
+// refills them); tests/enquiries.route.test.js gives its rows a far-future seenAt so they stay.
 const NOW = new Date('2026-12-02T08:00:00Z')
 const row = (no, over = {}) => ({
   externalNo: no, stageText: 'New Inquiry', subCategory: null, customerName: `C ${no}`, mobile: '9000000000', pinCode: '431001',
@@ -27,10 +27,11 @@ function fakeClient(pages, { failOn } = {}) {
     },
   }
 }
-const all = () => prisma.synnefoEnquiry.findMany({ orderBy: { externalNo: 'asc' } })
+// Only this file's rows: other files (and the real mirror) share the table.
+const all = () => prisma.synnefoEnquiry.findMany({ where: { externalNo: { startsWith: 'ENQ-T' } }, orderBy: { externalNo: 'asc' } })
 
 beforeEach(async () => {
-  await prisma.synnefoEnquiry.deleteMany({})
+  await prisma.synnefoEnquiry.deleteMany({ where: { externalNo: { startsWith: 'ENQ-T' } } })
   await prisma.complaintSyncState.deleteMany({ where: { id: ENQUIRY_SYNC_ID } })
 })
 afterAll(async () => {

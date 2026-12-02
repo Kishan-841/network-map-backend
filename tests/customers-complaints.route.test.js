@@ -8,7 +8,8 @@ import { prisma } from '../src/lib/prisma.js'
 // The customer page's complaints: a light read, not the whole complaints list pipeline (scope over
 // every building, counts, facets) — audit, 1 Dec 2026.
 const app = createApp()
-const S = `custcmp-${Date.now()}`
+// Letters only: other files search customers for digit fragments ('12') and must not find ours.
+const S = `custcmp-${String(Date.now()).replace(/\d/g, (d) => 'abcdefghij'[d])}`
 const P = `COMP7${String(Date.now()).slice(-9)}`
 const NO = (n) => `${P}${n}`
 const as = (id) => ({ Authorization: `Bearer ${jwt.sign({ sub: id }, env.jwtSecret, { audience: 'staff', expiresIn: '1h' })}` })
