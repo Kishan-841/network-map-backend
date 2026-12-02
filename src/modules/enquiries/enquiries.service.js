@@ -76,6 +76,17 @@ export const enquiriesService = {
     }
   },
 
+  /** One enquiry for its page (2 Dec 2026), plus the sales names; out of scope reads as not found. */
+  async get(actor, externalNo) {
+    const { where: scope, known } = await scopeOf(actor)
+    const row = await prisma.synnefoEnquiry.findFirst({
+      where: { AND: [scope, { externalNo }] },
+      select: { ...ROW_SELECT, salesExecutive: true, salesTl: true },
+    })
+    if (!row) throw ApiError.notFound('Enquiry not found')
+    return { ...row, zoneKnown: known.has(foldBuildingName(row.zoneName)) }
+  },
+
   /** The Today tile: open enquiries in my zones (everything for ADMIN). */
   async count(actor) {
     const { where } = await scopeOf(actor)

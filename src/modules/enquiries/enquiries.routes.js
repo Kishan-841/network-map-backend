@@ -23,3 +23,5 @@ enquiryRoutes.get(
   wrap((req) => service.list(req.user, { ...req.validatedQuery, page: req.validatedQuery.page ?? 1, pageSize: req.validatedQuery.pageSize ?? 30 })),
 )
 enquiryRoutes.get('/count', wrap((req) => service.count(req.user)))
+// After '/count', so that is not read as an enquiry number.
+enquiryRoutes.get('/:externalNo', wrap((req) => service.get(req.user, String(req.params.externalNo).slice(0, 40))))

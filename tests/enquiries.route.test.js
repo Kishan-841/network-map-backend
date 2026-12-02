@@ -100,3 +100,19 @@ describe('GET /enquiries', () => {
     expect(r.body.data).toEqual({ open: 2 })
   })
 })
+
+describe('GET /enquiries/:externalNo (2 Dec 2026: tap a card → its page)', () => {
+  const one = (who, no) => request(app).get(`/api/v1/enquiries/${encodeURIComponent(no)}`).set(...as(who))
+  it('one enquiry in my zones, with the sales names the list leaves out', async () => {
+    await prisma.synnefoEnquiry.update({ where: { id: enq.a1.id }, data: { salesExecutive: 'TUSHAR', salesTl: 'DEEPAK' } })
+    const r = await one(IDS.tech, enq.a1.externalNo)
+    expect(r.status).toBe(200)
+    expect(r.body.data).toMatchObject({ externalNo: enq.a1.externalNo, customerName: 'Cust 1', salesExecutive: 'TUSHAR', salesTl: 'DEEPAK', zoneKnown: true })
+  })
+  it('out of my zones or unknown: 404; other roles: 403', async () => {
+    expect((await one(IDS.tech, enq.b1.externalNo)).status).toBe(404)
+    expect((await one(IDS.tech, 'ENQ-NOPE')).status).toBe(404)
+    expect((await one(IDS.se, enq.a1.externalNo)).status).toBe(403)
+    expect((await one(IDS.admin, enq.x1.externalNo)).body.data.zoneKnown).toBe(false)
+  })
+})
