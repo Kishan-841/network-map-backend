@@ -255,3 +255,29 @@ describe('synnefo client — complaints', () => {
     await expect(client.fetchComplaintPage({ page: 1 })).rejects.toBeInstanceOf(SynnefoLayoutError)
   })
 })
+
+describe('synnefo client — enquiries (2 Dec 2026)', () => {
+  const H = ['Sr.no', 'Inquiry No.', 'Customer Name', 'Mobile No', 'Zone', 'Comment', 'Current status', 'Sub Category', 'Created On']
+  const grid = (no = 'ENQ-1') =>
+    `<div id="crminquiry-grid"><div class="summary">Displaying 1-1 of 1 result.</div><table><thead><tr>${H.map((h) => `<th>${h}</th>`).join('')}</tr></thead>` +
+    `<tbody><tr>${['1', no, 'A', '9', 'Z', 'x: 02-12-2026 10:00:00', 'New Inquiry', '--', '02-12-2026 09:00:00'].map((c) => `<td>${c}</td>`).join('')}</tr></tbody></table></div>`
+
+  it('finds "Enquiry Management" on the dashboard and asks one stage, one page', async () => {
+    const { client, calls } = make([...loginSeq(), res(grid()), res(grid('ENQ-2'))])
+    const page = await client.fetchEnquiryPage({ stage: 14, page: 3 })
+    expect(page.rows.map((r) => r.externalNo)).toEqual(['ENQ-2'])
+    const last = calls.at(-1).url
+    expect(last.startsWith(`${BASE}/ENQ-ALL?`)).toBe(true)
+    expect(last).toContain('Crminquiry%5Bcurrent_status%5D=14')
+    expect(last).toContain('Crminquiry_page=3')
+  })
+  it('only the open stages may be asked for', async () => {
+    const { client, calls } = make([])
+    await expect(client.fetchEnquiryPage({ stage: 13, page: 1 })).rejects.toBeInstanceOf(TypeError)
+    expect(calls).toHaveLength(0)
+  })
+  it('an expired session logs in again once', async () => {
+    const { client } = make([...loginSeq(), res(grid()), res(fx('login.html')), ...loginSeq(), res(grid()), res(grid('ENQ-9'))]) // re-login also re-finds the grid
+    expect((await client.fetchEnquiryPage({ stage: 0, page: 1 })).rows[0].externalNo).toBe('ENQ-9')
+  })
+})

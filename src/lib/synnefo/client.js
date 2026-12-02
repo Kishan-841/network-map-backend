@@ -11,6 +11,7 @@
  * complaint-number link of a row it has just parsed — an allow-list, never a
  * deny-list.
  */
+import { parseEnquiryGrid } from './enquiries-parse.js'
 import { env } from '../../config/env.js'
 import { SynnefoLayoutError, SynnefoLoginError, SynnefoRequestError } from './errors.js'
 import { parseComplaintGrid, parseComplaintRemarks } from './complaints-parse.js'
@@ -35,6 +36,14 @@ const COMPLAINT_FILTERS = {
   username: 'username',
 }
 /** Synnefo's status codes in the complaint filter. */
+/**
+ * Enquiry stages shown in the app (owner, 2 Dec 2026: not completed, no dead ends): New Inquiry,
+ * Feasibility - Yes, Feasibility - Sales Follow Up, CAF Details filled, EKYC Verified, Manual KYC
+ * Done, Plan Assigned, Payment Pending, Payment Received, Deactive User Created, Inventory Assigned.
+ * Hidden: 13 User Activated, 1 Feasibility - No, 3 Force Closed, 4 Customer Refused.
+ */
+export const ENQUIRY_OPEN_STAGES = [0, 2, 14, 5, 6, 7, 8, 9, 10, 11, 12]
+
 export const COMPLAINT_STATUS_CODE = { PENDING: '1', RESOLVED: '2', CLOSED: '3', WAITING_CUSTOMER: '4' }
 const COMPLAINT_SORTS = { modified: 'modified_on.desc', raised: 'complaint_date.desc' }
 
@@ -56,6 +65,7 @@ export function createSynnefoClient({
   let jar = new Map()
   let gridUrl = null
   let complaintGridUrl = null
+  let enquiryGridUrl = null
   let dashboard = null
   let chain = Promise.resolve()
   let lastStart = null
@@ -172,6 +182,7 @@ export function createSynnefoClient({
     jar = new Map()
     gridUrl = null
     complaintGridUrl = null
+    enquiryGridUrl = null
     dashboard = null
   }
 
@@ -318,7 +329,63 @@ export function createSynnefoClient({
     return parseComplaintRemarks(html, no)
   }
 
-  return { enabled, fetchZonePage, fetchComplaintPage, fetchComplaintRemarks, reset }
+  // ── Enquiries (2 Dec 2026, spec docs/superpowers/specs/2026-12-02-synnefo-enquiries-design.md) ──
+
+  /** The "Enquiry Management" page (its grid is `#crminquiry-grid`). */
+  async function discoverEnquiryGrid() {
+    for (const href of findLinks(dashboard ?? '', 'Enquiry Management')) {
+      const url = new URL(href, `${base}/`).toString()
+      if (new URL(url).origin !== new URL(base).origin) continue
+      let grid
+      try {
+        grid = parseEnquiryGrid(await request(url))
+      } catch (err) {
+        if (err instanceof SynnefoLayoutError) continue
+        throw err
+      }
+      if (grid) {
+        enquiryGridUrl = url
+        return
+      }
+    }
+    throw new SynnefoLayoutError()
+  }
+
+  /** Logged in, enquiry grid known; logs in again once if the session has expired. */
+  async function withEnquirySession(fn) {
+    if (!enabled) throw new SynnefoRequestError()
+    await ensureReady()
+    if (!enquiryGridUrl) await discoverEnquiryGrid()
+    const seen = epoch
+    const first = await fn()
+    if (!isLoginPage(first)) return first
+    if (epoch === seen) await establish()
+    else await ensureReady()
+    if (!enquiryGridUrl) await discoverEnquiryGrid()
+    const second = await fn()
+    if (isLoginPage(second)) throw new SynnefoLoginError()
+    return second
+  }
+
+  /**
+   * One page (25 rows) of the enquiry grid for ONE open stage. Only the stage and the page go
+   * into the URL; asking for a closed stage is a programming error (TypeError, no request).
+   */
+  async function fetchEnquiryPage({ stage, page = 1 } = {}) {
+    if (!ENQUIRY_OPEN_STAGES.includes(stage)) throw new TypeError('Not an open enquiry stage')
+    if (!Number.isInteger(page) || page < 1) throw new TypeError('Bad page')
+    const html = await withEnquirySession(() => {
+      const url = new URL(enquiryGridUrl)
+      url.searchParams.append('Crminquiry[current_status]', String(stage))
+      url.searchParams.append('Crminquiry_page', String(page))
+      return request(url.toString())
+    })
+    const grid = parseEnquiryGrid(html)
+    if (!grid) throw new SynnefoLayoutError()
+    return grid
+  }
+
+  return { enabled, fetchZonePage, fetchComplaintPage, fetchComplaintRemarks, fetchEnquiryPage, reset }
 }
 
 // One client for the process (it holds the session). Under NODE_ENV=test it is
