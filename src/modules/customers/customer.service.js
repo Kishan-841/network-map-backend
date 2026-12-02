@@ -1,3 +1,4 @@
+import { prisma } from '../../lib/prisma.js'
 import { ApiError } from '../../lib/api-error.js'
 import {
   customerFieldErrors,
@@ -237,6 +238,42 @@ export function createCustomerService({
       connections[cu.id] = view(connection, actor)
     })
     return { enabled: true, connections, counts }
+  }
+
+  /**
+   * A customer's complaints for their page (newest raised first, every status) — a light read
+   * instead of the complaints list pipeline over the whole scope (audit, 1 Dec 2026).
+   */
+  async function getCustomerComplaints(id, actor, take = 5) {
+    await readableCustomer(id, actor) // 404 out of scope
+    const where = { customerId: id }
+    const [rows, total] = await Promise.all([
+      prisma.complaint.findMany({
+        where,
+        orderBy: [{ raisedAt: 'desc' }, { id: 'asc' }],
+        take: Math.min(Math.max(1, take), 20),
+        include: {
+          customer: {
+            select: {
+              id: true, name: true, username: true, mobile: true,
+              building: { select: { id: true, buildingName: true, zone: { select: { id: true, name: true } } } },
+              wing: { select: { id: true, name: true } },
+            },
+          },
+        },
+      }),
+      prisma.complaint.count({ where }),
+    ])
+    return {
+      total,
+      rows: rows.map((c) => ({
+        id: c.id, externalNo: c.externalNo, status: c.status, statusText: c.statusText, type: c.type, description: c.description,
+        channel: c.channel, assignedTo: c.assignedTo, openFor: c.openFor, raisedAt: c.raisedAt, modifiedAt: c.modifiedAt,
+        customer: { id: c.customer.id, name: c.customer.name, username: c.customer.username, mobile: c.customer.mobile },
+        building: c.customer.building,
+        wing: c.customer.wing ?? null,
+      })),
+    }
   }
 
   async function getCustomerConnection(id, actor) {
@@ -679,6 +716,7 @@ export function createCustomerService({
     getCustomer,
     getBuildingConnections,
     getCustomerConnection,
+    getCustomerComplaints,
     createCustomer,
     updateCustomer,
     deleteCustomer,
