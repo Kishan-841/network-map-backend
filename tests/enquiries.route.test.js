@@ -44,6 +44,22 @@ afterAll(async () => {
 const nos = (r) => r.body.data.rows.map((x) => x.externalNo)
 const mine = (r) => nos(r).filter((n) => Object.values(enq).some((e) => e.externalNo === n))
 
+describe('zone matching is never loose (security review, 2 Dec 2026)', () => {
+  it('a zone whose name folds to nothing ("--") matches nothing', async () => {
+    const z = await prisma.zone.create({ data: { name: `--${S}`.replace(/[a-z0-9]/gi, '-'), city: 'Test' } })
+    const u = `${S}-tech-dash`
+    await prisma.user.create({ data: { id: u, name: u, email: `${u}@t.local`, passwordHash: 'x', role: 'TECHNICIAN', assignedZones: { connect: { id: z.id } } } })
+    const e = await prisma.synnefoEnquiry.create({ data: { externalNo: `${P}9`, stageCode: 0, stageText: 'New Inquiry', zoneName: '--', seenAt: new Date() } })
+    try {
+      expect(nos(await get(u))).toEqual([])
+    } finally {
+      await prisma.synnefoEnquiry.delete({ where: { id: e.id } })
+      await prisma.user.delete({ where: { id: u } })
+      await prisma.zone.delete({ where: { id: z.id } })
+    }
+  })
+})
+
 describe('GET /enquiries', () => {
   it('a technician sees only their zones, matched by folded name, newest update first', async () => {
     const r = await get(IDS.tech)

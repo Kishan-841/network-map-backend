@@ -19,10 +19,19 @@ const ROW_SELECT = {
 async function scopeOf(actor) {
   if (actor?.role !== 'ADMIN' && !ZONE_ROLES.has(actor?.role)) throw ApiError.forbidden('Enquiries are for technicians, area heads and admins')
   const ourZones = await prisma.zone.findMany({ select: { id: true, name: true } })
-  const known = new Set(ourZones.map((z) => foldBuildingName(z.name)))
-  const names = (await prisma.synnefoEnquiry.groupBy({ by: ['zoneName'] })).map((g) => g.zoneName).filter(Boolean)
+  // A folded name is a match key only when it is non-empty AND belongs to exactly one of our zones
+  // (security review, 2 Dec 2026): "--" folds to "" and would match every blank Synnefo zone; two
+  // zones folding alike would share each other's enquiries. Those stay with ADMIN only.
+  const owners = new Map()
+  for (const z of ourZones) {
+    const key = foldBuildingName(z.name)
+    if (key) owners.set(key, (owners.get(key) ?? 0) + 1)
+  }
+  const usable = (key) => !!key && owners.get(key) === 1
+  const known = new Set([...owners.keys()].filter(usable))
   if (actor.role === 'ADMIN') return { where: {}, known }
-  const mine = new Set(ourZones.filter((z) => (actor.zoneIds ?? []).includes(z.id)).map((z) => foldBuildingName(z.name)))
+  const names = (await prisma.synnefoEnquiry.groupBy({ by: ['zoneName'] })).map((g) => g.zoneName).filter(Boolean)
+  const mine = new Set(ourZones.filter((z) => (actor.zoneIds ?? []).includes(z.id)).map((z) => foldBuildingName(z.name)).filter(usable))
   return { where: { zoneName: { in: names.filter((n) => mine.has(foldBuildingName(n))) } }, known }
 }
 
