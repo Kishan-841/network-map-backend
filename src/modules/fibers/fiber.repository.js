@@ -30,6 +30,24 @@ export const FIBER_LIST_INCLUDE = {
 
 export const fiberRepository = {
   list: (where = {}) => prisma.fiber.findMany({ where, orderBy: { name: 'asc' }, include: FIBER_LIST_INCLUDE }),
+  /** The app's Network list: row fields + closure / splitter counts, no points. */
+  async listSummary(where = {}) {
+    const rows = await prisma.fiber.findMany({
+      where,
+      orderBy: { name: 'asc' },
+      select: { id: true, name: true, coreCount: true, status: true, createdById: true, zone: { select: { id: true, name: true } } },
+    })
+    const counts = rows.length
+      ? await prisma.fiberPoint.groupBy({
+          by: ['fiberId', 'type'],
+          where: { fiberId: { in: rows.map((r) => r.id) }, type: { in: ['CLOSURE', 'SPLITTER'] } },
+          _count: { _all: true },
+        })
+      : []
+    const byKey = new Map(counts.map((c) => [`${c.fiberId}:${c.type}`, c._count._all]))
+    const of = (id, type) => byKey.get(`${id}:${type}`) ?? 0
+    return rows.map((r) => ({ ...r, closureCount: of(r.id, 'CLOSURE'), splitterCount: of(r.id, 'SPLITTER') }))
+  },
   /**
    * Slim rows for "Edit another": name or zone name contains `text`
    * (case-insensitive), by name; empty text = most recently changed first

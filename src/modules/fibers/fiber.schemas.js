@@ -110,6 +110,8 @@ export const cutSchema = z.object({ segmentId: z.string(), note: z.string().trim
  * none → the whole list, as before. Returns null when the query is malformed.
  */
 export function parseFiberListQuery(query = {}) {
+  // view=list: the app's Network list — row fields + counts, no points (audit, 1 Dec 2026).
+  if (query.view !== undefined) return query.view === 'list' ? { view: 'list' } : null
   if (query.search !== undefined) {
     const limit = query.limit === undefined ? 50 : Number(query.limit)
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) return null
