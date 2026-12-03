@@ -51,7 +51,8 @@ userRoutes.post(
 )
 userRoutes.get(
   '/',
-  requireRole('ADMIN', 'MANAGER', 'ACQUISITION_LEAD'),
+  // An area head's directory is their own technicians (the service scopes it).
+  requireRole('ADMIN', 'MANAGER', 'ACQUISITION_LEAD', 'AREA_HEAD'),
   validateQuery(listUsersQuerySchema),
   userController.list,
 )

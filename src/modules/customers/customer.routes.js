@@ -43,6 +43,8 @@ customerRoutes.post(
 customerRoutes.get('/connections', validateQuery(listQuerySchema), customerController.connections)
 
 customerRoutes.get('/:id/connection', customerController.connection)
+// The customer page's complaints — a light read (audit, 1 Dec 2026).
+customerRoutes.get('/:id/complaints', customerController.complaints)
 
 customerRoutes.get('/:id', customerController.get)
 

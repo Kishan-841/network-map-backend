@@ -167,12 +167,24 @@ export const salesRepository = {
     prisma.buildingVisit.findFirst({ where: { id, userId }, select: { id: true, buildingId: true, checkOutAt: true } }),
 
   // One visit in full, scoped by userWhere ({} for admin), for the detail page.
+  // The building carries its zone (+ operator) and home pass: sales roles can't
+  // read /buildings/:id, and the visit page shows them (staff app, 16 Nov).
   getVisit: (id, userWhere) =>
     prisma.buildingVisit.findFirst({
       where: { id, ...userWhere },
       include: {
         user: holder,
-        building: { select: { id: true, buildingName: true, formattedAddress: true, latitude: true, longitude: true } },
+        building: {
+          select: {
+            id: true,
+            buildingName: true,
+            formattedAddress: true,
+            latitude: true,
+            longitude: true,
+            zone: { select: { id: true, name: true, operator: { select: { id: true, name: true } } } },
+            details: { select: { homePass: true } },
+          },
+        },
         activities: { orderBy: { createdAt: 'asc' } },
         inquiries: { select: { id: true, customerName: true, phone: true, email: true, status: true, followUpAt: true, createdAt: true } },
         companions: { select: { user: { select: { id: true, name: true } } } },
@@ -213,7 +225,17 @@ export const salesRepository = {
       take: 500,
       include: {
         user: holder,
-        building: { select: { id: true, buildingName: true, formattedAddress: true } },
+        // Zone, operator and home pass: shown on every visit row, and the
+        // staff app filters the list by zone / operator (16 Nov).
+        building: {
+          select: {
+            id: true,
+            buildingName: true,
+            formattedAddress: true,
+            zone: { select: { id: true, name: true, operator: { select: { id: true, name: true } } } },
+            details: { select: { homePass: true } },
+          },
+        },
         activities: { orderBy: { createdAt: 'asc' } },
         inquiries: { select: { id: true, customerName: true, phone: true, email: true, status: true, followUpAt: true, createdAt: true } },
         companions: { select: { user: { select: { id: true, name: true } } } },

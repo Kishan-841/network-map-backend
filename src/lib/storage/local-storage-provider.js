@@ -5,8 +5,8 @@ import { buildObjectKey, keyFromPublicUrl } from './object-key.js'
 
 export function createLocalStorageProvider({ rootDir, baseUrl }) {
   return {
-    async save({ buffer, extension }) {
-      const key = buildObjectKey(extension)
+    async save({ buffer, extension, prefix }) {
+      const key = prefix ? `${prefix}/${buildObjectKey(extension)}` : buildObjectKey(extension)
       await mkdir(path.join(rootDir, path.dirname(key)), { recursive: true })
       await writeFile(path.join(rootDir, key), buffer)
       return { key, url: `${baseUrl}/${key}` }

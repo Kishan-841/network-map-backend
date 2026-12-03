@@ -20,7 +20,7 @@ const buildingService = createBuildingService({
   operatorRepository,
 })
 
-const customerService = createCustomerService({
+export const customerService = createCustomerService({
   customerRepository,
   buildingService,
   getOpticalLookup,
@@ -75,6 +75,15 @@ export const customerController = {
     try {
       const data = await customerService.getBuildingConnections(req.validatedQuery, req.user)
       res.json({ success: true, data })
+    } catch (err) {
+      next(err)
+    }
+  },
+
+  async complaints(req, res, next) {
+    try {
+      const take = Number(req.query.take ?? 5)
+      res.json({ success: true, data: await customerService.getCustomerComplaints(req.params.id, req.user, Number.isFinite(take) ? take : 5) })
     } catch (err) {
       next(err)
     }

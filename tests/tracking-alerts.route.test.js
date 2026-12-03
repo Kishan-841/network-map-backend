@@ -1,0 +1,108 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import request from 'supertest'
+import jwt from 'jsonwebtoken'
+import { createApp } from '../src/app.js'
+import { env } from '../src/config/env.js'
+import { prisma } from '../src/lib/prisma.js'
+import { createTrackingAlerts } from '../src/modules/tracking/tracking-alerts.service.js'
+
+// GPS-off / silent-technician notifications (owner, 30 Nov 2026).
+const app = createApp()
+const S = `tal-${Date.now()}`
+const IDS = { head: `${S}-head`, tech: `${S}-tech`, other: `${S}-other` }
+const as = (id) => ['Authorization', `Bearer ${jwt.sign({ sub: id }, env.jwtSecret, { audience: 'staff', expiresIn: '1h' })}`]
+// A fixed working-day clock: 30 Nov 2026, IST.
+const T = (h, m) => new Date(Date.UTC(2026, 10, 30, h, m) - 5.5 * 3600_000)
+const tok = (n) => `ExponentPushToken[${S}-${n}]`
+
+beforeAll(async () => {
+  const user = (id, role, extra = {}) => prisma.user.create({ data: { id, name: id, email: `${id}@t.local`, passwordHash: 'x', role, ...extra } })
+  await user(IDS.head, 'AREA_HEAD')
+  await user(IDS.tech, 'TECHNICIAN', { managerId: IDS.head })
+  await user(IDS.other, 'TECHNICIAN', { managerId: IDS.head })
+  await prisma.attendanceDay.create({ data: { userId: IDS.tech, date: new Date('2026-11-30'), startedAt: T(9, 40) } })
+  await prisma.attendanceDay.create({ data: { userId: IDS.other, date: new Date('2026-11-30'), startedAt: T(9, 40) } })
+  await prisma.locationPoint.create({ data: { userId: IDS.tech, at: T(11, 0), latitude: 18.5, longitude: 73.8 } })
+  await prisma.locationPoint.create({ data: { userId: IDS.other, at: T(11, 20), latitude: 18.5, longitude: 73.8 } })
+})
+afterAll(async () => {
+  await prisma.user.deleteMany({ where: { id: { in: [IDS.tech, IDS.other] } } })
+  await prisma.user.deleteMany({ where: { id: { in: Object.values(IDS) } } })
+  await prisma.$disconnect()
+})
+
+describe('staff phones register for notifications', () => {
+  it('any signed-in staff member; a bad token is refused', async () => {
+    expect((await request(app).post('/api/v1/staff-push-tokens').set(...as(IDS.tech)).send({ token: 'nope', platform: 'android' })).status).toBe(400)
+    for (const [who, n] of [[IDS.tech, 't'], [IDS.head, 'h']]) {
+      const r = await request(app).post('/api/v1/staff-push-tokens').set(...as(who)).send({ token: tok(n), platform: 'android' })
+      expect(r.status).toBe(200)
+    }
+    expect(await prisma.staffPushToken.count({ where: { userId: { in: [IDS.tech, IDS.head] } } })).toBe(2)
+  })
+  it('a phone that changes hands moves to the new person; delete removes it', async () => {
+    await request(app).post('/api/v1/staff-push-tokens').set(...as(IDS.other)).send({ token: tok('x'), platform: 'android' })
+    await request(app).post('/api/v1/staff-push-tokens').set(...as(IDS.tech)).send({ token: tok('x'), platform: 'android' })
+    expect((await prisma.staffPushToken.findUnique({ where: { token: tok('x') } })).userId).toBe(IDS.tech)
+    await request(app).delete('/api/v1/staff-push-tokens').set(...as(IDS.tech)).send({ token: tok('x') })
+    expect(await prisma.staffPushToken.count({ where: { token: tok('x') } })).toBe(0)
+  })
+})
+
+describe('a signed-out phone can still be forgotten', () => {
+  it('POST /staff-push-tokens/forget needs no sign-in, only the token itself', async () => {
+    await prisma.staffPushToken.create({ data: { userId: IDS.head, token: tok('f'), platform: 'android' } })
+    const r = await request(app).post('/api/v1/staff-push-tokens/forget').send({ token: tok('f') })
+    expect(r.status).toBe(200)
+    expect(await prisma.staffPushToken.count({ where: { token: tok('f') } })).toBe(0)
+    expect((await request(app).post('/api/v1/staff-push-tokens/forget').send({ token: 'nope' })).status).toBe(400)
+  })
+})
+
+describe('the silent-technician check', () => {
+  const sent = []
+  const push = { send: async (msgs) => (sent.push(...msgs), msgs.map(() => ({ status: 'ok' }))) }
+  const at = (now) => createTrackingAlerts({ push, now: () => now })
+  const to = (n) => sent.filter((m) => m.to === tok(n))
+
+  it('30 minutes without a point: the technician and their area head are told', async () => {
+    const r = await at(T(11, 35)).run({ only: [IDS.tech, IDS.other] })
+    expect(r.alerted).toBe(1)
+    expect(to('t')).toHaveLength(1)
+    expect(to('t')[0]).toMatchObject({ title: 'Your location isn’t reaching Gazon', data: { kind: 'tracking-silent', userId: IDS.tech } })
+    expect(to('h')).toHaveLength(1)
+    expect(to('h')[0].title).toBe(`No location from ${IDS.tech}`)
+  })
+  it('ten minutes later: nobody is told again', async () => {
+    await at(T(11, 45)).run({ only: [IDS.tech, IDS.other] })
+    expect(to('t')).toHaveLength(1)
+    expect(to('h')).toHaveLength(1)
+  })
+  it('half an hour later: the technician is reminded, the area head is not', async () => {
+    await at(T(12, 6)).run({ only: [IDS.tech, IDS.other] })
+    expect(to('t')).toHaveLength(2)
+    expect(to('h').filter((m) => m.data.userId === IDS.tech)).toHaveLength(1)
+  })
+  it('GPS off reported by the phone changes the words', async () => {
+    await prisma.locationPoint.create({ data: { userId: IDS.other, at: T(12, 0), latitude: 18.5, longitude: 73.8 } })
+    await prisma.trackingEvent.create({ data: { userId: IDS.other, at: T(12, 5), kind: 'GPS_OFF' } })
+    await at(T(12, 40)).run({ only: [IDS.other] })
+    expect(to('h').filter((m) => m.data.userId === IDS.other).at(-1).title).toBe(`${IDS.other}’s GPS is off`)
+  })
+  it('a push Expo refuses (e.g. no FCM key yet) is not counted as sent — the next check tries again', async () => {
+    await prisma.trackingAlert.deleteMany({ where: { userId: IDS.tech } })
+    const refused = { send: async (msgs) => msgs.map(() => ({ status: 'error', message: 'no FCM key', details: { error: 'InvalidCredentials' } })) }
+    await createTrackingAlerts({ push: refused, now: () => T(13, 0) }).run({ only: [IDS.tech] })
+    expect(await prisma.trackingAlert.count({ where: { userId: IDS.tech } })).toBe(0)
+    const before = sent.length
+    await at(T(13, 5)).run({ only: [IDS.tech] })
+    expect(sent.length).toBeGreaterThan(before)
+    expect(await prisma.trackingAlert.count({ where: { userId: IDS.tech } })).toBe(1)
+  })
+  it('a phone the service says is gone is forgotten', async () => {
+    const gone = { send: async (msgs) => msgs.map(() => ({ status: 'error', details: { error: 'DeviceNotRegistered' } })) }
+    await prisma.trackingAlert.deleteMany({ where: { userId: IDS.tech } })
+    await createTrackingAlerts({ push: gone, now: () => T(13, 0) }).run({ only: [IDS.tech] })
+    expect(await prisma.staffPushToken.count({ where: { token: tok('t') } })).toBe(0)
+  })
+})

@@ -116,6 +116,8 @@ export const listAllQuerySchema = z.object({
   sort: filterEnum(['name', 'expiry', 'signal', 'checked']).transform((v) => v ?? 'name'),
   page: pageInt(10_000).transform((v) => v ?? 1),
   pageSize: pageInt(100).transform((v) => v ?? 50),
+  // '0': no facets — the phone keeps one copy for 10 minutes instead of one per page.
+  facets: filterEnum(['0', '1']),
 })
 
 /** The import preview asks about every distinct building name in the file. */
@@ -135,7 +137,7 @@ const { wingId: _wingId, ...importFields } = customerFields
  * the email is plain text so a bad one on an update can be flagged and
  * dropped instead of failing the whole file.
  */
-const importRowSchema = z.object({
+export const importRowSchema = z.object({
   row: z.number().int().min(1).max(100_000),
   sheet: nullableText(60),
   buildingId: z.string().min(1).max(100),

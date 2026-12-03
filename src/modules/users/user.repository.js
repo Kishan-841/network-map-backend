@@ -11,6 +11,12 @@ export const userRepository = {
   /** Every user whose email is one of these, case-insensitive — one query for a whole sheet. */
   findByEmailsInsensitive: (emails) =>
     emails.length ? prisma.user.findMany({ where: { email: { in: emails, mode: 'insensitive' } } }) : Promise.resolve([]),
+  /** What every signed-in request needs (requireAuth) — no pincodes, no profile (audit, 1 Dec 2026). */
+  findForAuth: (id) =>
+    prisma.user.findUnique({
+      where: { id },
+      select: { id: true, role: true, isActive: true, canManageFiber: true, canEditBuildings: true, assignedZones: { select: { id: true } } },
+    }),
   findById: (id) =>
     prisma.user.findUnique({ where: { id }, include: {
       assignedZones: { select: { id: true, name: true } },
@@ -55,6 +61,8 @@ export const userRepository = {
       .findMany({ where: { assignedUsers: { some: { id: userId } } }, select: { id: true } })
       .then((rows) => rows.map((row) => row.id)),
   /// A demoted MANAGER leaves no Surveyor reporting to a non-manager.
+  /** How many technicians report to this area head. */
+  countTechniciansOf: (managerId) => prisma.user.count({ where: { managerId, role: 'TECHNICIAN' } }),
   clearSurveyorReports: (managerId) =>
     prisma.user.updateMany({ where: { managerId, role: 'SURVEYOR' }, data: { managerId: null } }),
   update: (id, data) =>

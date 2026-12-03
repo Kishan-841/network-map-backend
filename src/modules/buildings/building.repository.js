@@ -4,7 +4,9 @@ import { VISIBLE_BUILDING, COVERAGE_REGISTRY, visibleOnly, andWhere } from '../.
 const fullInclude = {
   contact: true,
   city: { select: { id: true, name: true } },
-  zone: true,
+  // Every zone field except its boundary polygon — that shipped with every building page and
+  // every scope check (audit, 1 Dec 2026). Zone pages and the map read boundaries from /zones.
+  zone: { select: { id: true, name: true, city: true, operatorId: true, createdAt: true } },
   details: true,
   wings: { orderBy: { name: 'asc' } },
   permission: true,

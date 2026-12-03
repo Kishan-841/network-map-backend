@@ -1,9 +1,19 @@
+import { createEnquirySync } from './modules/enquiries/enquiry-sync.js'
 import { createApp } from './app.js'
 import { env } from './config/env.js'
 import { prisma } from './lib/prisma.js'
 import { createOltSync } from './lib/olt-sync.js'
 import { getOpticalLookup } from './modules/customers/optical-lookup.js'
 import { customerRepository } from './modules/customers/customer.repository.js'
+import { getSynnefoClient } from './lib/synnefo/client.js'
+import { syncQueue } from './modules/customer-sync/customer-sync.runtime.js'
+import { createComplaintPoller } from './modules/complaints/complaint-poller.js'
+import { complaintsRepository } from './modules/complaints/complaints.repository.js'
+import { createSynnefoComplaintSource } from './lib/complaints/synnefo-source.js'
+import { attendanceService } from './modules/attendance/attendance.service.js'
+import { popMaintenanceService } from './modules/pop-maintenance/pop-maintenance.service.js'
+import { sweepOldTracking } from './modules/tracking/tracking.service.js'
+import { createTrackingAlerts } from './modules/tracking/tracking-alerts.service.js'
 
 const server = createApp().listen(env.port, () => {
   console.log(`API listening on port ${env.port} (${env.nodeEnv})`)
@@ -19,11 +29,81 @@ if (optical.enabled && process.env.NODE_ENV !== 'test' && env.olt.sync !== false
   console.log('OLT status refresh: on (30/min)')
 }
 
+// Zone fetch from the billing admin: one run at a time. Runs left RUNNING by a
+// dead process are failed first. Never in createApp(), so tests don't start it.
+let syncStarted = false
+if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test') {
+  syncStarted = true
+  syncQueue
+    .recoverOnBoot()
+    .then(() => syncQueue.kick())
+    .catch((err) => console.error('Synnefo queue recovery failed:', err?.message))
+  console.log('Synnefo customer fetch: on')
+}
+
+// Complaints from Synnefo: poll the change feed every minute (one ~2 s page),
+// reconcile open ones every 10 min. Shares the Synnefo client's session and
+// request spacing with the customer fetch. Never in createApp(), so tests don't run it.
+let complaintPoller = null
+if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test' && env.complaints.sync) {
+  complaintPoller = createComplaintPoller({ source: createSynnefoComplaintSource(), repo: complaintsRepository })
+  complaintPoller.start(env.complaints.intervalMs)
+  console.log(`Complaint sync from Synnefo: on (every ${Math.round(env.complaints.intervalMs / 1000)} s)`)
+}
+
+// Open enquiries from Synnefo (2 Dec 2026, spec 2026-12-02-synnefo-enquiries-design): every 15 min,
+// first pass after 60 s. ENQUIRY_SYNC=off disables it. Shares the Synnefo client's session and queue.
+let enquirySync = null
+if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test' && process.env.ENQUIRY_SYNC !== 'off') {
+  enquirySync = createEnquirySync({ client: getSynnefoClient() })
+  enquirySync.start()
+  console.log('Enquiry sync from Synnefo: on (every 15 min)')
+}
+
+// Attendance selfies are hard-deleted after 2 months (spec 2026-11-27-technicians-02):
+// once a minute after boot, then daily. Never in tests.
+let selfieTimer = null
+if (process.env.NODE_ENV !== 'test') {
+  // …and POP maintenance photos, also after 2 months (spec 2026-11-27-technicians-03).
+  const sweep = () => {
+    attendanceService
+      .deleteOldSelfies()
+      .then((r) => r.rows && console.log(`Attendance: removed ${r.files} old selfie file(s) from ${r.rows} day(s)`))
+      .catch((err) => console.error('Attendance selfie clean-up failed:', err?.message))
+    popMaintenanceService
+      .deleteOldPhotos()
+      .then((r) => r.photos && console.log(`POP maintenance: removed ${r.files} old photo file(s)`))
+      .catch((err) => console.error('POP maintenance photo clean-up failed:', err?.message))
+    // Technician location points after 90 days; each day's summary stays (spec 2026-11-30-technicians-07).
+    sweepOldTracking()
+      .then((r) => r.points && console.log(`Tracking: removed ${r.points} old location point(s)`))
+      .catch((err) => console.error('Tracking clean-up failed:', err?.message))
+  }
+  // Silent technicians (no location for 30 min in an open day): push to them and their area head,
+  // every 5 minutes. TRACKING_ALERTS=off disables it (owner, 30 Nov 2026).
+  if (process.env.TRACKING_ALERTS !== 'off') {
+    const alerts = createTrackingAlerts()
+    const check = () =>
+      alerts
+        .run()
+        .then((r) => r.alerted && console.log(`Tracking alerts: ${r.alerted} silent technician(s) notified`))
+        .catch((err) => console.error('Tracking alerts failed:', err?.message))
+    setInterval(check, 5 * 60_000).unref()
+  }
+  setTimeout(sweep, 60_000).unref()
+  selfieTimer = setInterval(sweep, 24 * 3600_000)
+  selfieTimer.unref()
+}
+
 // Graceful shutdown: stop accepting connections, then close the DB pool, so
 // container restarts/deploys don't drop in-flight requests or leak connections.
 async function shutdown(signal) {
   console.log(`${signal} received — shutting down`)
   oltSync?.stop()
+  complaintPoller?.stop()
+  enquirySync?.stop()
+  if (selfieTimer) clearInterval(selfieTimer)
+  if (syncStarted) syncQueue.stop()
   server.close(async () => {
     await prisma.$disconnect()
     process.exit(0)

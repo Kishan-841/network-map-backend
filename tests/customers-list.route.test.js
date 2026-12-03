@@ -214,6 +214,17 @@ describe('GET /customers/list — rows and facets', () => {
   })
 })
 
+describe('GET /customers/list — facets=0 (the phone asks for pages without them)', () => {
+  it('same rows and counts, no facets: the phone keeps one copy for 10 minutes (audit, 1 Dec 2026)', async () => {
+    const full = await list({ operator: 'Jio' })
+    const lean = await list({ operator: 'Jio', facets: '0' })
+    expect(lean.status).toBe(200)
+    expect(lean.body.data.facets).toBeNull()
+    expect(lean.body.data.rows).toEqual(full.body.data.rows)
+    expect(lean.body.data.counts).toEqual(full.body.data.counts)
+  })
+})
+
 describe('GET /customers/list — filters', () => {
   const cases = [
     [{ q: 'ASHA' }, ['Asha']],

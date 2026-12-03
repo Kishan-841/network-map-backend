@@ -1,6 +1,8 @@
+import { enquiryRoutes } from './modules/enquiries/enquiries.routes.js'
 import path from 'node:path'
 import express from 'express'
 import cors from 'cors'
+import { idempotency } from './middleware/idempotency.js'
 import compression from 'compression'
 import { slowRequestLog } from './middleware/slow-request-log.js'
 import { buildCorsOrigin } from './lib/cors-origin.js'
@@ -12,6 +14,8 @@ import { zoneRoutes } from './modules/zones/zone.routes.js'
 import { buildingRoutes } from './modules/buildings/building.routes.js'
 import { permissionBuildingRoutes } from './modules/permission-buildings/permission-building.routes.js'
 import { customerRoutes } from './modules/customers/customer.routes.js'
+import { complaintRoutes } from './modules/complaints/complaints.routes.js'
+import { customerSyncRoutes } from './modules/customer-sync/customer-sync.routes.js'
 import { uploadRoutes } from './modules/uploads/upload.routes.js'
 import { buildingTypeRoutes } from './modules/building-types/building-type.routes.js'
 import { statsRoutes } from './modules/stats/stats.routes.js'
@@ -25,6 +29,14 @@ import { visitTaskRoutes } from './modules/visit-tasks/visit-task.routes.js'
 import { closureRoutes } from './modules/closures/closure.routes.js'
 import { splitterRoutes } from './modules/closures/splitter.routes.js'
 import { fiberRoutes } from './modules/fibers/fiber.routes.js'
+import { fiberTileRoutes } from './modules/fiber-tiles/fiber-tiles.routes.js'
+import { attendanceRoutes } from './modules/attendance/attendance.routes.js'
+import { popMaintenanceRoutes } from './modules/pop-maintenance/pop-maintenance.routes.js'
+import { fiberCutRoutes } from './modules/fiber-cuts/fiber-cuts.routes.js'
+import { powerJobRoutes } from './modules/power-jobs/power-jobs.routes.js'
+import { fieldTodayRoutes } from './modules/field-today/field-today.routes.js'
+import { trackingRoutes } from './modules/tracking/tracking.routes.js'
+import { staffPushTokenRoutes } from './modules/tracking/staff-push-token.routes.js'
 import { appVersionRoutes, appReleaseRoutes } from './modules/app-releases/app-release.routes.js'
 import { partnerAuthRoutes } from './modules/partner-auth/partner-auth.routes.js'
 import { inviteRoutes } from './modules/partner-invites/invite.routes.js'
@@ -77,12 +89,15 @@ export function createApp() {
   // A customer billing sheet is up to 1,000 rows with long addresses.
   app.use('/api/v1/customers/import', express.json({ limit: '5mb' }))
   app.use(express.json({ limit: '1mb' }))
+  // A retried POST with the same Idempotency-Key gets the first answer (staff app uploads).
+  app.use(idempotency())
 
   app.get('/api/v1/health', (req, res) => {
     res.json({ success: true, data: { status: 'ok' } })
   })
 
   app.use('/api/v1/auth', authRoutes)
+  app.use('/api/v1/enquiries', enquiryRoutes)
   // External partners — a separate auth surface with its own token audience.
   app.use('/api/v1/partner-auth', partnerAuthRoutes)
   app.use('/api/v1/partner-invites', inviteRoutes)
@@ -102,6 +117,8 @@ export function createApp() {
   app.use('/api/v1/buildings', buildingRoutes)
   app.use('/api/v1/permission-buildings', permissionBuildingRoutes)
   app.use('/api/v1/customers', customerRoutes)
+  app.use('/api/v1/complaints', complaintRoutes)
+  app.use('/api/v1/customer-sync', customerSyncRoutes)
   // Before /api/v1/sales so its own router never sees /tasks.
   app.use('/api/v1/sales/tasks', visitTaskRoutes)
   app.use('/api/v1/sales', salesRoutes)
@@ -129,6 +146,18 @@ export function createApp() {
   app.use('/api/v1/closures', closureRoutes)
   app.use('/api/v1/splitters', splitterRoutes)
   app.use('/api/v1/fibers', fiberRoutes)
+  // Staff-app fibre map tiles (PNG; tiles-only token in the URL — spec 2026-11-26).
+  app.use('/api/v1/fiber-tiles', fiberTileRoutes)
+  // Start / End day + attendance calendars (spec 2026-11-27-technicians-02).
+  app.use('/api/v1/attendance', attendanceRoutes)
+  // Monthly POP maintenance photos + admin approval (spec 2026-11-27-technicians-03).
+  app.use('/api/v1/pop-maintenance', popMaintenanceRoutes)
+  // Fibre cut reports: before -> admin approval -> after (spec 2026-11-27-technicians-04).
+  app.use('/api/v1/fibre-cuts', fiberCutRoutes)
+  app.use('/api/v1/power-jobs', powerJobRoutes)
+  app.use('/api/v1/field-today', fieldTodayRoutes)
+  app.use('/api/v1/tracking', trackingRoutes)
+  app.use('/api/v1/staff-push-tokens', staffPushTokenRoutes)
 
   app.use(errorHandler)
   return app

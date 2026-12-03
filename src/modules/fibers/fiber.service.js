@@ -320,6 +320,14 @@ export function createFiberService(deps) {
     return fiber
   }
 
+  /** Owner, 30 Nov 2026: a fibre is edited or deleted only by whoever created it, or an admin. */
+  function assertFiberOwner(fiber, actor) {
+    if (actor?.role === 'ADMIN') return
+    if (!fiber.createdById || fiber.createdById !== actor?.id) {
+      throw ApiError.forbidden('Only the person who created this fibre, or an admin, can change it')
+    }
+  }
+
   async function getFiber(id, actor) {
     const fiber = await mustFindVisible(id, actor)
     const splitters = await fiberRepository.splittersFedBy(id)
@@ -341,8 +349,23 @@ export function createFiberService(deps) {
   return {
     getFiber,
 
-    async listFibers(actor) {
-      return Promise.all((await fiberRepository.list(zoneScope(actor))).map(async (f) => listFiber(shapeFiber(await signImages(f)))))
+    /**
+     * The fibre list, or part of it (spec 2026-11-06 fibres-by-area):
+     * `{ bbox }` fibres whose box intersects the area, `{ zoneId }` one zone,
+     * `{ search, limit }` slim rows for the editor's "Edit another". The
+     * reader's scope is always the LAST condition, so no option can widen it.
+     */
+    async listFibers(actor, { bbox, zoneId, search, limit, view } = {}) {
+      const scope = zoneScope(actor)
+      if (view === 'list') return fiberRepository.listSummary(scope)
+      if (search !== undefined) return fiberRepository.search(search, limit, scope)
+      const filter = bbox
+        ? { minLat: { lte: bbox.north }, maxLat: { gte: bbox.south }, minLng: { lte: bbox.east }, maxLng: { gte: bbox.west } }
+        : zoneId
+          ? { zoneId }
+          : null
+      const where = filter ? { AND: [filter, scope] } : scope
+      return Promise.all((await fiberRepository.list(where)).map(async (f) => listFiber(shapeFiber(await signImages(f)))))
     },
 
     async createFiber(data, actor) {
@@ -364,6 +387,7 @@ export function createFiberService(deps) {
 
     async updateFiber(id, data, actor) {
       const existing = await mustFindVisible(id, actor)
+      assertFiberOwner(existing, actor)
       // Only when the PATCH actually moves the fiber — leaving the zone alone
       // must not fail for a surveyor who never had it in their list.
       if (data.zoneId !== undefined && data.zoneId !== existing.zoneId) {
@@ -417,6 +441,7 @@ export function createFiberService(deps) {
 
     async deleteFiber(id, actor) {
       const fiber = await mustFindVisible(id, actor)
+      assertFiberOwner(fiber, actor)
       // Splitters that live on this line and nowhere else go with it; the
       // repository keeps any that are still attached to a closure.
       const lineSplitterIds = [...new Set(fiber.points.filter((p) => p.splitterId).map((p) => p.splitterId))]

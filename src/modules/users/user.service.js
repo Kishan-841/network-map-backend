@@ -6,8 +6,9 @@ import { toPublicUser } from '../auth/auth.service.js'
 import { BUILDING_EDIT_ROLES, FIBER_ACCESS_ROLES } from '../../middleware/auth.js'
 
 const BCRYPT_ROUNDS = 10
-// Roles that work by zone: surveyors, team leaders and, since 10 Oct 2026, managers.
-const ZONE_ROLES = ['SURVEYOR', 'TEAM_LEADER', 'MANAGER']
+// Roles that work by zone: surveyors, team leaders, managers (10 Oct 2026) and, since
+// 27 Nov 2026, area heads + technicians (spec 2026-11-27-technicians-01-roles).
+const ZONE_ROLES = ['SURVEYOR', 'TEAM_LEADER', 'MANAGER', 'AREA_HEAD', 'TECHNICIAN']
 
 // Accepts the enum values and the friendly sheet labels, case-insensitive.
 const BULK_ROLE_ALIASES = {
@@ -61,6 +62,13 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
   // Always returns both keys so a role change clears stale links.
   const SALES_ROLES = ['SALES_MANAGER', 'TEAM_LEADER', 'SALES_EXECUTIVE']
   async function reportingLinks(role, managerId, teamLeaderId) {
+    // A technician reports to exactly one area head (owner, 27 Nov 2026) — required.
+    if (role === 'TECHNICIAN') {
+      if (!managerId) throw ApiError.badRequest('A technician needs an area head')
+      const head = await userRepository.findById(managerId)
+      if (!head || head.role !== 'AREA_HEAD') throw ApiError.badRequest('Area head must be an area head')
+      return { managerId, teamLeaderId: null }
+    }
     if (role === 'SURVEYOR') {
       if (managerId) {
         const m = await userRepository.findById(managerId)
@@ -89,6 +97,7 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
   // The role a user's managerId must point at, per role (none → no manager).
   const MANAGER_ROLE_FOR = {
     SURVEYOR: 'MANAGER',
+    TECHNICIAN: 'AREA_HEAD',
     TEAM_LEADER: 'SALES_MANAGER',
     SALES_EXECUTIVE: 'SALES_MANAGER',
   }
@@ -293,7 +302,9 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
           ? users.filter((u) => u.role === 'ACQUISITION_AGENT')
           : actor?.role === 'MANAGER'
             ? users.filter((u) => u.role === 'SURVEYOR' && u.managerId === actor.id)
-            : users
+            : actor?.role === 'AREA_HEAD'
+              ? users.filter((u) => u.role === 'TECHNICIAN' && u.managerId === actor.id)
+              : users
       return scoped.map(toPublicUser)
     },
 
@@ -340,7 +351,9 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
           ? { role: 'ACQUISITION_AGENT' }
           : actor?.role === 'MANAGER'
             ? { role: 'SURVEYOR', managerId: actor.id }
-            : role && { role }
+            : actor?.role === 'AREA_HEAD'
+              ? { role: 'TECHNICIAN', managerId: actor.id }
+              : role && { role }
       const where = {
         ...teamScope,
         ...(search && {
@@ -396,6 +409,12 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
           throw ApiError.conflict('A user with this email already exists')
         }
         data.email = email
+      }
+      // A technician must always have an area head, so an area head who still has
+      // technicians keeps the role until the admin moves them (27 Nov 2026).
+      if (current.role === 'AREA_HEAD' && data.role && data.role !== 'AREA_HEAD') {
+        const team = await userRepository.countTechniciansOf(id)
+        if (team > 0) throw ApiError.badRequest(`Move this area head's ${team} technician(s) to another area head first`)
       }
       if (data.role && data.role !== current.role) {
         const canManageFiber = fiberAccessAfterRoleChange(current, data.role)
