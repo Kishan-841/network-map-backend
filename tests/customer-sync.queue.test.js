@@ -11,6 +11,7 @@ function fakeRepo(runs) {
     nextQueued: vi.fn(async () => queued.shift() ?? null),
     updateRun: vi.fn(async () => ({})),
     failRunning: vi.fn(async () => 2),
+    failLegacyQueued: vi.fn(async () => 0),
     failQueued: vi.fn(async () => { const n = queued.length; queued.length = 0; return n }),
   }
 }
@@ -97,6 +98,7 @@ describe('createSyncQueue', () => {
     const q = createSyncQueue({ repo, runJob: async () => {}, log: silent })
     expect(await q.recoverOnBoot()).toBe(2)
     expect(repo.failRunning).toHaveBeenCalledWith('Server restarted')
+    expect(repo.failLegacyQueued).toHaveBeenCalled()
   })
 
   it('a throwing job marks FAILED and the next runs', async () => {

@@ -45,6 +45,18 @@ export const customerSyncRepository = {
     return res.count
   },
 
+  /**
+   * Server start: QUEUED runs of the old kinds (one zone, or a preview) are failed — the job now runs every run as a
+   * whole live pull with deletes (spec 2026-12-03; final review #5).
+   */
+  failLegacyQueued: async (message) => {
+    const res = await prisma.customerSyncRun.updateMany({
+      where: { status: 'QUEUED', OR: [{ zoneName: { not: '*' } }, { dryRun: true }] },
+      data: { status: 'FAILED', error: message, finishedAt: new Date() },
+    })
+    return res.count
+  },
+
   failRunning: async (message) => {
     const res = await prisma.customerSyncRun.updateMany({
       where: { status: 'RUNNING' },

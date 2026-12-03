@@ -28,7 +28,7 @@ const cust = (n, extra = {}) =>
 describe('customerSyncRepository', () => {
   it('has every method the service, job and queue fakes use', () => {
     for (const m of ['createRun', 'findOpenRun', 'nextQueued', 'updateRun', 'findRun', 'listRuns',
-      'failRunning', 'failQueued', 'listBuildingsForLookup', 'listCustomersForSync', 'createCustomers', 'updateCustomers',
+      'failRunning', 'failQueued', 'failLegacyQueued', 'listBuildingsForLookup', 'listCustomersForSync', 'createCustomers', 'updateCustomers',
       'setBuildingsIfNone', 'listForDelete', 'deleteCustomers']) {
       expect(typeof repo[m], m).toBe('function')
     }
@@ -68,6 +68,21 @@ describe('customerSyncRepository', () => {
     expect(after.status).toBe('FAILED')
     expect(after.error).toBe('Server restarted')
     expect(after.finishedAt).toBeInstanceOf(Date)
+  })
+
+  // Final review #5: the job now runs every run as a whole live pull — a per-zone run or a preview still queued from
+  // before the deploy must never start as one (it would delete).
+  it('failLegacyQueued fails queued per-zone or dry runs, never a queued whole pull', async () => {
+    const zoneRun = await repo.createRun({ zoneName: `${S} Old`, dryRun: false, startedById: null })
+    const preview = await repo.createRun({ zoneName: `${S} Preview`, dryRun: true, startedById: null })
+    const whole = await repo.createRun({ zoneName: '*', dryRun: false, startedById: null })
+    try {
+      await repo.failLegacyQueued('Old kind of run')
+      const by = async (id) => (await prisma.customerSyncRun.findUnique({ where: { id } })).status
+      expect([await by(zoneRun.id), await by(preview.id), await by(whole.id)]).toEqual(['FAILED', 'FAILED', 'QUEUED'])
+    } finally {
+      await prisma.customerSyncRun.delete({ where: { id: whole.id } })
+    }
   })
 
   it('listRuns omits report; findRun includes it', async () => {

@@ -51,9 +51,12 @@ export function createSyncQueue({ repo, runJob, log = console }) {
       stopped = false
       void drain()
     },
-    /** Server start: runs left RUNNING by a dead process are marked FAILED. */
+    /** Server start: runs left RUNNING by a dead process, and queued runs of the old per-zone/preview kind, are FAILED. */
     recoverOnBoot() {
-      ready = Promise.resolve(repo.failRunning('Server restarted'))
+      ready = (async () => {
+        await repo.failLegacyQueued?.('Old kind of run (one zone or a preview) — not started after the update')
+        return repo.failRunning('Server restarted')
+      })()
       return ready
     },
     stop() {
