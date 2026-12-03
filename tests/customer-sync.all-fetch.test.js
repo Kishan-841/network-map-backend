@@ -103,13 +103,16 @@ describe('runAllFetch', () => {
     expect(run.updatedCount).toBe(1)
   })
 
-  it('Synnefo changing during the read → FAILED, nothing written', async () => {
+  it('Synnefo changing during the read (live activations) → writes what it read, deletes nothing', async () => {
     const p = `${RUN}e`
+    await store(p, 'old') // not in the read: would be deleted by a steady read
     const rows = Array.from({ length: 30 }, (_, i) => grid(p, `r${i}`))
     const run = await pull(p, rows, { totals: { 2: 31 } })
-    expect(run.status).toBe('FAILED')
-    expect(run.error).toMatch(/changed during the read/)
-    expect(await prisma.customer.count({ where: { username: { startsWith: p } } })).toBe(0)
+    expect(run.status).toBe('DONE')
+    expect(await prisma.customer.count({ where: { username: { startsWith: `${p}-r` } } })).toBe(30)
+    expect(await stored(p, 'old')).not.toBeNull()
+    expect(run.report.breakdown.deleted).toBe(0)
+    expect(run.report.deleteSkipped).toMatch(/changed during the read/)
   })
 
   it('a short read (fewer than 90 % of stored customers) writes but deletes nothing', async () => {

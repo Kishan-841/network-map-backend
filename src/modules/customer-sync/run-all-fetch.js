@@ -27,10 +27,11 @@ function toCustomerData(row) {
 /**
  * Every Active Synnefo customer, all zones, into our DB (spec 2026-12-03-synnefo-all-customers). Synnefo is the only source:
  *
- * 1. Reads every page (`client.fetchActivePage`); the total must not move and rows read must equal it, else FAILED, nothing written.
+ * 1. Reads every page (`client.fetchActivePage`). If the total moves meanwhile (live activations), what was read is still
+ *    written but nothing is deleted.
  * 2. Per Active row with a username: new → created, building matched by name (one match, or one by zone) else none; stored →
  *    changed Synnefo fields updated (a blank cell never erases), and a building set only if it had none.
- * 3. Customers (inside `deleteScope`) Synnefo no longer lists are deleted — only when the read holds ≥ 90 % of the customers we
+ * 3. Customers (inside `deleteScope`) Synnefo no longer lists are deleted — only after a steady read holding ≥ 90 % of the customers we
  *    store there. Their complaints go with them (FK cascade).
  *
  * Owns the run row: RUNNING → DONE | FAILED with `finishedAt`. Never throws. Counts only in logs, never names or mobiles.
@@ -91,14 +92,17 @@ export async function runAllFetch({
     const gridRows = [...first.rows]
     const progress = (pagesDone) => repo.updateRun(run.id, { pagesDone, pagesTotal, rowsTotal: first.total, rowsRead: gridRows.length })
     await progress(1)
+    // Customers are activated all day, so the total may move during a ~20-minute read. Rows then shift across pages: one
+    // can be read twice (kept once, by username) or missed (picked up next run). What was read is still written, but a
+    // moving read deletes nothing — a missed row must never look like a customer who left.
+    let moved = false
     for (let page = 2; page <= pagesTotal; page++) {
       const out = await fetchPage(page)
       gridRows.push(...out.rows)
-      // A total that moves shifts rows across pages: a customer could be skipped, so a moving read is never written.
-      if (out.total !== first.total) throw new StopRun('Synnefo changed during the read — fetch again')
+      if (out.total !== first.total) moved = true
       if (page % 10 === 0 || page === pagesTotal) await progress(page)
     }
-    if (gridRows.length !== first.total) throw new StopRun('Synnefo changed during the read — fetch again')
+    if (gridRows.length !== first.total) moved = true
 
     // ── 2. Active rows with a username, one per username ──
     const breakdown = { read: gridRows.length, active: 0, noUsername: 0, duplicate: 0, created: 0, updated: 0, unchanged: 0, matched: 0, noBuilding: 0, deleted: 0 }
@@ -162,7 +166,9 @@ export async function runAllFetch({
     // ── 3. Synnefo is the source: drop who it no longer lists ──
     const report = { breakdown, deleteSkipped: null }
     const storedCount = inScope.filter((c) => c.username).length
-    if (byUsername.size < MIN_SHARE * storedCount) {
+    if (moved) {
+      report.deleteSkipped = 'Synnefo changed during the read (customers activated meanwhile) — nothing deleted this time'
+    } else if (byUsername.size < MIN_SHARE * storedCount) {
       report.deleteSkipped = `Only ${byUsername.size} Active customers read against ${storedCount} stored — nothing deleted`
     } else {
       const ids = inScope.filter((c) => !c.username || !byUsername.has(c.username)).map((c) => c.id)
