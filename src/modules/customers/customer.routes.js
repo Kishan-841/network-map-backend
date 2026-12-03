@@ -28,6 +28,18 @@ customerRoutes.get('/', validateQuery(listQuerySchema), customerController.list)
 customerRoutes.get('/list', validateQuery(listAllQuerySchema), customerController.listAll)
 customerRoutes.get('/list.csv', validateQuery(listAllQuerySchema), customerController.exportCsv)
 
+// ADMIN backup of every customer in the upload template's columns (3 Dec 2026) — before Synnefo becomes the only
+// source. Personal data: the log keeps the count only.
+customerRoutes.get(
+  '/export.xlsx',
+  requireRole('ADMIN'),
+  audit('Customer', 'Export', {
+    describe: (req) => `Customer backup exported`,
+    newValue: (req) => ({ customers: req.res?.locals?.exportCount ?? null }),
+  }),
+  customerController.exportWorkbook,
+)
+
 // Fresh connection status for the rows on screen (spec 2026-10-21-customers-refresh §2):
 // any signed-in staff; ids outside the actor's building scope are dropped.
 // 6 calls a minute per user; force honoured once per 30 s per user (else run as non-force).
