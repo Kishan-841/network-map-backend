@@ -48,10 +48,31 @@ export function createComplaintsService({
     }
   }
 
-  function statusWhere(status) {
+  const DONE_STATUSES = ['RESOLVED', 'CLOSED']
+
+  /** `*_today` lists = finished since IST midnight — the same rule as their counts. */
+  const TODAY_STATUSES = { resolved_today: ['RESOLVED'], closed_today: ['CLOSED'], done_today: DONE_STATUSES }
+
+  function statusWhere(status, since) {
     if (status === 'all') return null
     if (status === 'open') return { status: { in: OPEN_STATUSES } }
+    if (TODAY_STATUSES[status]) return { status: { in: TODAY_STATUSES[status] }, modifiedAt: { gte: since } }
     return { status }
+  }
+
+  /** Raised between two IST days (inclusive), from the date filter. */
+  function raisedWhere(from, to) {
+    if (!from && !to) return null
+    const raisedAt = {}
+    if (from) raisedAt.gte = new Date(`${from}T00:00:00+05:30`)
+    if (to) raisedAt.lt = new Date(new Date(`${to}T00:00:00+05:30`).getTime() + 24 * 3600_000)
+    return { raisedAt }
+  }
+
+  /** Done lists: most recently finished first. Everything else: newest raised first. */
+  function listOrder(status) {
+    const done = Boolean(TODAY_STATUSES[status]) || DONE_STATUSES.includes(status)
+    return [{ [done ? 'modifiedAt' : 'raisedAt']: 'desc' }, { id: 'asc' }]
   }
 
   const istMidnight = () => new Date(`${istDay(new Date(now()))}T00:00:00+05:30`)
@@ -87,19 +108,18 @@ export function createComplaintsService({
       .map((b) => b.id)
     // The scope (and its narrowing) first; the user's filters can only cut it down.
     const scope = { customer: { buildingId: { in: ids } }, ...(query.customerId && { customerId: query.customerId }) }
-    const filters = [searchWhere(query.q), query.type ? { type: query.type } : null].filter(Boolean)
+    const filters = [searchWhere(query.q), query.type ? { type: query.type } : null, raisedWhere(query.raisedFrom, query.raisedTo)].filter(Boolean)
     const base = filters.length ? { AND: [scope, ...filters] } : scope
-    const status = statusWhere(query.status)
+    const since = istMidnight()
+    const status = statusWhere(query.status, since)
     const where = status ? { AND: [base, status] } : base
     const page = query.page
     const pageSize = query.pageSize
-    const since = istMidnight()
 
     const [rows, total, byStatus, resolvedToday, closedToday, types, sync] = await Promise.all([
       repo.listPage({
         where,
-        // Open lists: newest raised first. Everything else: newest change first.
-        orderBy: query.status === 'open' || OPEN_STATUSES.includes(query.status) ? [{ raisedAt: 'desc' }, { id: 'asc' }] : [{ modifiedAt: 'desc' }, { id: 'asc' }],
+        orderBy: listOrder(query.status),
         skip: (page - 1) * pageSize,
         take: pageSize,
       }),
@@ -120,7 +140,15 @@ export function createComplaintsService({
       total,
       page,
       pageSize,
-      counts: { open: pending + waiting, pending, waiting, resolvedToday, closedToday },
+      counts: {
+        open: pending + waiting,
+        pending,
+        waiting,
+        resolvedToday,
+        closedToday,
+        doneToday: resolvedToday + closedToday,
+        all: Object.values(byStatus).reduce((sum, n) => sum + n, 0),
+      },
       facets: { types, zones: [...zones.values()].sort((a, b) => a.name.localeCompare(b.name)) },
       sync,
     }

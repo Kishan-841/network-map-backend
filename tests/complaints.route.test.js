@@ -64,9 +64,9 @@ beforeAll(async () => {
       },
     })
   k.pending = await complaint(1, c1, {})
-  k.closedToday = await complaint(2, c1, { status: 'CLOSED', statusText: 'Closed', type: 'Router Collection', modifiedAt: new Date(now - 60_000) })
+  k.closedToday = await complaint(2, c1, { status: 'CLOSED', statusText: 'Closed', type: 'Router Collection', raisedAt: new Date(now - HOUR), modifiedAt: new Date(now - 60_000) })
   k.waitingOther = await complaint(3, c2, { status: 'WAITING_CUSTOMER', statusText: 'Waiting For Customer Response' })
-  k.resolvedOld = await complaint(4, c1, { status: 'RESOLVED', statusText: 'Resolved', modifiedAt: new Date(now - 3 * 24 * HOUR) })
+  k.resolvedOld = await complaint(4, c1, { status: 'RESOLVED', statusText: 'Resolved', raisedAt: new Date(now - 4 * 24 * HOUR), modifiedAt: new Date(now - 3 * 24 * HOUR) })
   await prisma.complaintEvent.create({ data: { complaintId: k.pending.id, kind: 'RAISED', toStatus: 'PENDING', at: k.pending.raisedAt } })
 })
 
@@ -98,12 +98,34 @@ describe('GET /complaints', () => {
     })
   })
 
-  it('status=all lists every complaint in scope, newest change first, with counts', async () => {
+  it('status=all lists every complaint in scope, newest raised first, with counts', async () => {
     const res = await list({ status: 'all' })
     expect(nos(res)).toEqual([k.closedToday.externalNo, k.pending.externalNo, k.resolvedOld.externalNo])
-    expect(res.body.data.counts).toMatchObject({ open: 1, pending: 1, waiting: 0, closedToday: 1, resolvedToday: 0 })
+    expect(res.body.data.counts).toMatchObject({ open: 1, pending: 1, waiting: 0, closedToday: 1, resolvedToday: 0, doneToday: 1, all: 3 })
     expect(res.body.data.facets.types.sort()).toEqual(['Internet Not Working', 'Router Collection'])
     expect(res.body.data.facets.zones).toEqual([{ id: z1.id, name: `${S}-z1` }])
+  })
+
+  it('done_today lists only complaints resolved or closed today — matching its count', async () => {
+    const res = await list({ status: 'done_today' })
+    expect(nos(res)).toEqual([k.closedToday.externalNo]) // not the resolved one from 3 days ago
+    expect(res.body.data.total).toBe(res.body.data.counts.doneToday)
+  })
+
+  it('resolved_today / closed_today list only today\'s, matching their counts', async () => {
+    const closed = await list({ status: 'closed_today' })
+    expect(nos(closed)).toEqual([k.closedToday.externalNo])
+    expect(closed.body.data.total).toBe(closed.body.data.counts.closedToday)
+    const resolved = await list({ status: 'resolved_today' })
+    expect(nos(resolved)).toEqual([]) // the resolved one is from 3 days ago
+  })
+
+  it('the date filter narrows by the IST day raised, and the counts follow it', async () => {
+    const day = (ms) => new Date(ms + 330 * 60_000).toISOString().slice(0, 10)
+    const old = await list({ status: 'all', raisedFrom: day(now - 4 * 24 * HOUR), raisedTo: day(now - 4 * 24 * HOUR) })
+    expect(nos(old)).toEqual([k.resolvedOld.externalNo])
+    expect(old.body.data.counts.all).toBe(1)
+    expect((await list({ status: 'all', raisedFrom: 'yesterday' })).status).toBe(400)
   })
 
   it('filters by status, type, customer and search text — never widening the scope', async () => {
