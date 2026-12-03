@@ -28,6 +28,9 @@ const FILTERS = [
 ]
 
 // Complaints grid: the only filters/sorts we may send, as Synnefo's field names.
+/** The customer grid's status filter value for Active (the visible text is ignored by Synnefo). */
+const ACTIVE_STATUS = '1'
+
 const COMPLAINT_FILTERS = {
   complaintNo: 'complaint_no',
   status: 'complaint_status',
@@ -240,9 +243,11 @@ export function createSynnefoClient({
     if (!jar.size || !gridUrl) return establish()
   }
 
-  function pageUrl(zoneName, page) {
+  function pageUrl(zoneName, page, { status = '' } = {}) {
     const url = new URL(gridUrl, `${base}/`)
-    for (const f of FILTERS) url.searchParams.append(`Userdetails[${f}]`, f === 'zone' ? zoneName : '')
+    for (const f of FILTERS) {
+      url.searchParams.append(`Userdetails[${f}]`, f === 'zone' ? zoneName : f === 'status' ? status : '')
+    }
     url.searchParams.append('Userdetails_sort', 'user')
     url.searchParams.append('Userdetails_page', String(page))
     return url.toString()
@@ -262,6 +267,25 @@ export function createSynnefoClient({
       if (epoch === seen) await establish()
       else await ensureReady()
       html = await request(pageUrl(zoneName, page))
+      if (isLoginPage(html)) throw new SynnefoLoginError()
+    }
+    return parseGrid(html)
+  }
+
+  /**
+   * One page of EVERY Active customer, all zones (spec 2026-12-03-synnefo-all-customers). The grid's status filter
+   * takes `1` for Active — the text "Active" is ignored (checked 3 Dec 2026: 17,083 rows vs 41,846 unfiltered).
+   */
+  async function fetchActivePage({ page }) {
+    if (!enabled) throw new SynnefoRequestError()
+    await ensureReady()
+    const seen = epoch
+    const url = () => pageUrl('', page, { status: ACTIVE_STATUS })
+    let html = await request(url())
+    if (isLoginPage(html)) {
+      if (epoch === seen) await establish()
+      else await ensureReady()
+      html = await request(url())
       if (isLoginPage(html)) throw new SynnefoLoginError()
     }
     return parseGrid(html)
@@ -438,7 +462,7 @@ export function createSynnefoClient({
     return grid
   }
 
-  return { enabled, fetchZonePage, fetchComplaintPage, fetchComplaintRemarks, fetchEnquiryPage, reset }
+  return { enabled, fetchZonePage, fetchActivePage, fetchComplaintPage, fetchComplaintRemarks, fetchEnquiryPage, reset }
 }
 
 // One client for the process (it holds the session). Under NODE_ENV=test it is

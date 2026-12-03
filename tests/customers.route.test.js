@@ -71,7 +71,7 @@ describe('customerRepository.listForRefresh (real DB)', () => {
 
 describe('POST /customers', () => {
   it('the repository has the methods the service calls', () => {
-    for (const method of ['listByBuilding', 'findById', 'findByBuildingAndMobile', 'create', 'update', 'remove', 'findBuildingIds', 'listBuildingsForLookup', 'listWings', 'findWing', 'findByUsername', 'listWingsForBuildings', 'listForImport', 'listByUsernames', 'applyImport', 'saveConnectionSnapshots', 'listForRefresh']) {
+    for (const method of ['listByBuilding', 'findById', 'findByBuildingAndMobile', 'create', 'update', 'remove', 'findBuildingIds', 'listBuildingsForLookup', 'listWings', 'findWing', 'findByUsername', 'listWingsForBuildings', 'listForImport', 'listByUsernames', 'applyImport', 'saveConnectionSnapshots', 'listForRefresh', 'findBuildingForScope']) {
       expect(typeof customerRepository[method]).toBe('function')
     }
   })
@@ -611,7 +611,8 @@ describe('customerRepository.markNoUsername (real DB)', () => {
     const mk = (n, username, extra = {}) =>
       prisma.customer.create({ data: { buildingId: bl.id, name: n, mobile: `9400000${n}`, username, ...extra } })
     const nul = await mk('01', null)
-    const empty = await mk('02', '', { connState: 'online', connRxDbm: -20, connCheckedAt: new Date('2026-01-01') })
+    // '' no longer exists (migration 20261203 → null, writes trim), so this one is null too.
+    const empty = await mk('02', null, { connState: 'online', connRxDbm: -20, connCheckedAt: new Date('2026-01-01') })
     const done = await mk('03', null, { connState: 'no_username', connCheckedAt: new Date('2026-01-01') })
     const named = await mk('04', `${S}-bl4`)
     await customerRepository.markNoUsername(100000)

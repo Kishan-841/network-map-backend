@@ -106,6 +106,7 @@ export const complaintsRepository = {
         customer: {
           select: {
             id: true, name: true, username: true, mobile: true, buildingId: true, connState: true, connCheckedAt: true,
+            networkZone: true, // the read rule of a customer with no building (spec 2026-12-03)
             wing: { select: { id: true, name: true } },
             // The read-rule fields come along so the service checks scope without loading the building.
             building: {

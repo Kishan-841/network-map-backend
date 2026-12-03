@@ -27,7 +27,7 @@ function setup({ remarks, remarksFetchedAt = null, deadline = 20, inScope = true
   const source = { enabled: true, remarks: async (no) => { calls += 1; return remarks(no) } }
   const service = createComplaintsService({
     complaintsRepository: repo,
-    customerRepository: {},
+    customerRepository: { listBuildingsWithCustomers: async () => [] },
     // The cheap read rule — never the full building load (audit, 1 Dec 2026).
     buildingService: { readScope: async () => () => inScope, getBuilding: async () => { throw new Error('full building load') } },
     getSource: () => source,

@@ -9,6 +9,7 @@ import {
   lookupSchema,
   refreshCustomersSchema,
   updateCustomerSchema,
+  assignBuildingSchema,
 } from './customer.schemas.js'
 import { customerController } from './customer.controller.js'
 import { audit } from '../system-logs/audit.js'
@@ -98,6 +99,19 @@ customerRoutes.post(
   }),
   validateBody(createCustomerSchema),
   customerController.create,
+)
+
+// Put a customer under a building — the people who stand in the building (spec 2026-12-03). Reads decide the 404s.
+customerRoutes.patch(
+  '/:id/building',
+  requireRole('ADMIN', 'SUPERVISOR', 'MANAGER', 'SURVEYOR', 'AREA_HEAD', 'TECHNICIAN'),
+  audit('Customer', 'AssignBuilding', {
+    load: (req) => customerRepository.findById(req.params.id).then((c) => (c ? { buildingId: c.buildingId } : null)),
+    describe: (req) => `Customer ${req.params.id} put under building ${req.body?.buildingId ?? '?'}`,
+    newValue: (req) => ({ buildingId: req.body?.buildingId ?? null }),
+  }),
+  validateBody(assignBuildingSchema),
+  customerController.assignBuilding,
 )
 
 customerRoutes.patch(

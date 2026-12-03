@@ -109,6 +109,8 @@ export const listAllQuerySchema = z.object({
   billingStatus: filterText,
   conn: filterEnum(['online', 'offline', 'not_seen', 'olt_down', 'not_linked', 'no_username', 'never']),
   weak: filterEnum(['true']),
+  // Only customers with no building (spec 2026-12-03-synnefo-all-customers).
+  noBuilding: filterEnum(['true']),
   expiry: filterEnum(['expired', '7d', '30d']),
   buildingId: filterText,
   planName: filterText,
@@ -151,6 +153,11 @@ export const importRowSchema = z.object({
 export const importCustomersSchema = z.object({
   rows: z.array(importRowSchema).min(1).max(1000),
   dryRun: z.boolean().optional(),
+})
+
+/** PATCH /customers/:id/building — put a customer under one of our buildings (spec 2026-12-03). */
+export const assignBuildingSchema = z.object({
+  buildingId: z.string().trim().min(1).max(100),
 })
 
 /** POST /customers/refresh — fresh status for the rows on screen (spec 2026-10-21-customers-refresh §2). */

@@ -13,20 +13,33 @@ export function cachedFor(fn, ttlMs, now = Date.now, stamp = null) {
   let at = -Infinity
   let valueStamp
   let pending = null
-  return async function cached() {
+  let generation = 0 // bumped by invalidate(): an answer begun before it is returned but never kept
+  async function cached() {
     if (ttlMs <= 0) return fn()
     const current = stamp ? await stamp() : undefined
     if (now() - at < ttlMs && current === valueStamp) return value
-    pending ??= fn()
+    if (pending) return pending
+    const gen = generation
+    const p = fn()
       .then((v) => {
-        value = v
-        at = now()
-        valueStamp = current
+        if (gen === generation) {
+          value = v
+          at = now()
+          valueStamp = current
+        }
         return v
       })
       .finally(() => {
-        pending = null
+        if (pending === p) pending = null
       })
-    return pending
+    pending = p
+    return p
   }
+  /** Forget the kept answer — the next call reads afresh (e.g. a customer was just put under a building). */
+  cached.invalidate = () => {
+    generation += 1
+    at = -Infinity
+    pending = null
+  }
+  return cached
 }

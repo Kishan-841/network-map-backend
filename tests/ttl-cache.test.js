@@ -39,4 +39,14 @@ describe('cachedFor', () => {
     stamp = 'v2' // security review, 1 Dec 2026: a zone change must not leave old scope for 30 s
     expect(await get()).toBe(2)
   })
+
+  // Final review #6: a customer put under a building that had none must show at once, not after 30 s.
+  it('invalidate() drops the kept answer so the next call asks again', async () => {
+    let calls = 0
+    const get = cachedFor(async () => ++calls, 30_000, () => 0)
+    expect(await get()).toBe(1)
+    expect(await get()).toBe(1)
+    get.invalidate()
+    expect(await get()).toBe(2)
+  })
 })

@@ -72,7 +72,7 @@ beforeAll(async () => {
     nl: await cust(mine.id, 'Nl', '9000000014', U.unlinked),
     none: await cust(mine.id, 'None', '9000000015', null),
     blank: await cust(mine.id, 'Blank', '9000000016', '  '),
-    far: await cust(theirs.id, 'Far', '9000000017', U.online),
+    far: await cust(theirs.id, 'Far', '9000000017', `${S}-u-far`), // usernames are unique since 3 Dec 2026
     gone: await cust(third.id, 'Gone', '9000000018', U.gone),
     quiet: await cust(third.id, 'Quiet', '9000000019', U.quiet),
     up: await cust(third.id, 'Up', '9000000020', U.up),

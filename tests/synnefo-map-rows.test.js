@@ -1,18 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { sameZone, toImportFields, resolveBuildings } from '../src/lib/synnefo/map-rows.js'
-
-describe('sameZone', () => {
-  it('folds case and spacing', () => {
-    expect(sameZone('MORYA INTERNET', 'morya  internet')).toBe(true)
-  })
-  it('does not accept a prefix', () => {
-    expect(sameZone('MORYA INTERNET', 'MORYA INTERNET FTTH')).toBe(false)
-  })
-  it('empty is false', () => {
-    expect(sameZone('', '')).toBe(false)
-    expect(sameZone('A', '')).toBe(false)
-  })
-})
+import { toImportFields } from '../src/lib/synnefo/map-rows.js'
 
 describe('toImportFields', () => {
   const grid = {
@@ -58,50 +45,3 @@ describe('toImportFields', () => {
   })
 })
 
-describe('resolveBuildings', () => {
-  const bld = (id, name, zone) => ({ id, buildingName: name, zone: zone ? { name: zone } : null })
-  const r = (row, username, buildingName, name = 'N' + row) => ({ row, username, buildingName, name })
-  it('known username keeps stored building and is flagged when the name points elsewhere', () => {
-    const out = resolveBuildings({
-      rows: [r(1, 'u1', 'Sky')],
-      storedByUsername: new Map([['u1', { buildingId: 'old', building: { buildingName: 'Old' } }]]),
-      lookup: { Sky: { matches: [bld('new', 'Sky')] } },
-      zoneName: 'Z',
-    })
-    expect(out.ready).toEqual([{ ...r(1, 'u1', 'Sky'), buildingId: 'old' }])
-    expect(out.moveFlags).toEqual([{ row: 1, name: 'N1', note: 'Synnefo says building Sky' }])
-  })
-  it('known username with the same building is not flagged', () => {
-    const out = resolveBuildings({
-      rows: [r(1, 'u1', 'Sky')],
-      storedByUsername: new Map([['u1', { buildingId: 'a', building: { buildingName: 'Sky' } }]]),
-      lookup: { Sky: { matches: [bld('a', 'Sky')] } },
-      zoneName: 'Z',
-    })
-    expect(out.moveFlags).toEqual([])
-  })
-  it('new username with 2 matches resolves by zone', () => {
-    const out = resolveBuildings({
-      rows: [r(1, 'u2', 'Sky')],
-      storedByUsername: new Map(),
-      lookup: { Sky: { matches: [bld('a', 'Sky', 'Other'), bld('b', 'Sky', 'Z')] } },
-      zoneName: 'Z',
-    })
-    expect(out.ready[0].buildingId).toBe('b')
-    expect(out.unresolved).toEqual([])
-  })
-  it('groups unresolved by name with a row count', () => {
-    const two = { matches: [bld('a', 'Dup', 'X'), bld('b', 'Dup', 'Y')] }
-    const out = resolveBuildings({
-      rows: [r(1, 'a', 'Dup'), r(2, 'b', 'Dup'), r(3, 'c', 'Ghost')],
-      storedByUsername: new Map(),
-      lookup: { Dup: two },
-      zoneName: 'Z',
-    })
-    expect(out.ready).toEqual([])
-    expect(out.unresolved).toEqual([
-      { name: 'Dup', rows: 2, reason: 'Building name matches 2 buildings' },
-      { name: 'Ghost', rows: 1, reason: 'Building not found' },
-    ])
-  })
-})

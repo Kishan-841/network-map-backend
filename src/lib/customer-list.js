@@ -1,7 +1,7 @@
 /**
  * Pure rules for the all-customers list (spec 2026-10-21, decisions 4–7): the
  * filter → Prisma `where`, the sort → `orderBy`, and the CSV export. No prisma
- * client, no HTTP — the service feeds these the scoped building ids.
+ * client, no HTTP — the service feeds these the reader's scope.
  */
 import { normaliseMobile } from './customers.js'
 import { istDay } from './visit-plan.js'
@@ -57,12 +57,13 @@ export function notSeenWhere(downOlts) {
 export const oltReachableOf = (oltName, downOlts) => (oltName ? !downOlts?.has(oltName) : null)
 
 /**
- * The customer filter as one AND list. `buildingIds` is the caller's scope,
+ * The customer filter as one AND list. `scopeWhere` is the caller's scope (customer-scope.js),
  * already narrowed by `zoneId` / `buildingId` — this function never widens it.
  * `downOlts` (Set of unreachable OLT names) splits not_seen from olt_down.
  */
-export function customerListWhere(query, buildingIds, now = new Date(), downOlts = new Set()) {
-  const and = [{ buildingId: { in: buildingIds } }]
+export function customerListWhere(query, scopeWhere, now = new Date(), downOlts = new Set()) {
+  // The reader's scope (customer-scope.js `where`) first; every filter below only cuts it down.
+  const and = [scopeWhere]
   const q = query.q?.trim()
   if (q) {
     const or = [
@@ -123,9 +124,11 @@ export function toListRow(c, downOlts = new Set()) {
     autoRenewal: c.autoRenewal,
     ponNumber: c.ponNumber,
     olt: c.olt,
-    building: { id: c.building.id, buildingName: c.building.buildingName },
+    // No building = Synnefo's building isn't one of ours yet (spec 2026-12-03).
+    building: c.building ? { id: c.building.id, buildingName: c.building.buildingName } : null,
+    synnefoBuilding: c.synnefoBuilding ?? null,
     wing: c.wing ? { id: c.wing.id, name: c.wing.name } : null,
-    zone: c.building.zone ? { id: c.building.zone.id, name: c.building.zone.name } : null,
+    zone: c.building?.zone ? { id: c.building.zone.id, name: c.building.zone.name } : null,
     connState: c.connState,
     connRxDbm: c.connRxDbm,
     connRxQuality: c.connRxQuality,
@@ -174,7 +177,7 @@ export const CSV_COLUMNS = [
   ['Username', (r) => r.username],
   ['Mobile', (r) => r.mobile],
   ['Email', (r) => r.email],
-  ['Building', (r) => r.building.buildingName],
+  ['Building', (r) => r.building?.buildingName ?? ''],
   ['Wing', (r) => r.wing?.name],
   ['Zone', (r) => r.zone?.name],
   ['Network zone', (r) => r.networkZone],
