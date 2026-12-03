@@ -1,6 +1,7 @@
 import { ApiError } from '../../lib/api-error.js'
 import { OPEN_STATUSES } from '../../lib/complaints/map-row.js'
 import { istDay } from '../../lib/visit-plan.js'
+import { createCustomerScope } from '../customers/customer-scope.js'
 
 const SYNC_ID = 'synnefo'
 
@@ -26,13 +27,10 @@ export function createComplaintsService({
   now = Date.now,
   remarksTtlMs = 5 * 60_000,
   remarksDeadlineMs = 300,
+  customerScope = createCustomerScope({ buildingService, customerRepository }),
 }) {
-  /** Buildings (with customers) this actor may read — always an explicit id list. */
-  async function scopedBuildings(actor) {
-    const canRead = await buildingService.readScope(actor)
-    const rows = await customerRepository.listBuildingsWithCustomers()
-    return rows.filter((b) => canRead(b))
-  }
+  // A complaint is readable when its customer is (customer-scope.js: the building's rule, or the Synnefo zone
+  // name for a customer with no building — spec 2026-12-03).
 
   function searchWhere(q) {
     if (!q) return null
@@ -92,7 +90,7 @@ export function createComplaintsService({
       raisedAt: c.raisedAt,
       modifiedAt: c.modifiedAt,
       customer: { id: c.customer.id, name: c.customer.name, username: c.customer.username, mobile: c.customer.mobile },
-      building: c.customer.building,
+      building: c.customer.building ?? null,
       wing: c.customer.wing ?? null,
     }
   }
@@ -103,12 +101,11 @@ export function createComplaintsService({
   }
 
   async function listComplaints(query, actor) {
-    const buildings = await scopedBuildings(actor)
-    const ids = buildings
-      .filter((b) => (!query.zoneId || b.zoneId === query.zoneId) && (!query.buildingId || b.id === query.buildingId))
-      .map((b) => b.id)
+    const customers = await customerScope.of(actor)
+    const { buildings } = customers
     // The scope (and its narrowing) first; the user's filters can only cut it down.
-    const scope = { customer: { buildingId: { in: ids } }, ...(query.customerId && { customerId: query.customerId }) }
+    const customerWhere = await customers.where({ zoneId: query.zoneId, buildingId: query.buildingId })
+    const scope = { customer: customerWhere, ...(query.customerId && { customerId: query.customerId }) }
     const filters = [searchWhere(query.q), query.type ? { type: query.type } : null, raisedWhere(query.raisedFrom, query.raisedTo)].filter(Boolean)
     const base = filters.length ? { AND: [scope, ...filters] } : scope
     const since = istMidnight()
@@ -192,8 +189,7 @@ export function createComplaintsService({
     // The building owns the read rule: out of scope → the same 404 it gives. Checked on the
     // building fields the complaint already carries — it used to load the whole building
     // (photos, boundary, OLT…) just to throw it away (audit, 1 Dec 2026).
-    const canRead = await buildingService.readScope(actor)
-    if (!canRead(c.customer.building)) throw ApiError.notFound('Complaint not found')
+    if (!(await customerScope.of(actor)).canRead(c.customer)) throw ApiError.notFound('Complaint not found')
 
     let remarksStale = false
     let remarksRefreshing = false
@@ -210,7 +206,9 @@ export function createComplaintsService({
     return {
       ...fields,
       customer: { id: customer.id, name: customer.name, username: customer.username, mobile: customer.mobile, connState: customer.connState, connCheckedAt: customer.connCheckedAt },
-      building: (({ id, buildingName, latitude, longitude, zone }) => ({ id, buildingName, latitude, longitude, zone }))(customer.building),
+      building: customer.building
+        ? (({ id, buildingName, latitude, longitude, zone }) => ({ id, buildingName, latitude, longitude, zone }))(customer.building)
+        : null,
       wing: customer.wing ?? null,
       events: events.map(({ notifiedAt, complaintId, ...e }) => e),
       remarks: remarks.map(({ kind, text, by, at }) => ({ kind, text, by, at })),
@@ -225,9 +223,8 @@ export function createComplaintsService({
 
   /** The tab badge: open complaints (pending + waiting) in scope — one count, every minute per user. */
   async function openCount(actor) {
-    const ids = (await scopedBuildings(actor)).map((b) => b.id)
-    if (!ids.length) return { open: 0 }
-    return { open: await repo.count({ customer: { buildingId: { in: ids } }, status: { in: OPEN_STATUSES } }) }
+    const customerWhere = await (await customerScope.of(actor)).where()
+    return { open: await repo.count({ customer: customerWhere, status: { in: OPEN_STATUSES } }) }
   }
 
   return { listComplaints, getComplaint, syncStatus, openCount }

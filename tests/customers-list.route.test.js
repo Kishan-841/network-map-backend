@@ -134,11 +134,11 @@ describe('GET /customers/list — scope', () => {
     expect(res.status).toBe(200)
     expect(names(res).sort()).toEqual(['=SUM(A1)', 'Asha', 'Bharat', 'Chitra', 'Dev'])
     expect(res.body.data.total).toBe(5)
-    expect(res.body.data.counts).toEqual({ total: 5, online: 2, offline: 1, notSeen: 1, oltDown: 0, weak: 1, expiring7d: 1 })
+    expect(res.body.data.counts).toEqual({ total: 5, online: 2, offline: 1, notSeen: 1, oltDown: 0, weak: 1, expiring7d: 1, noBuilding: 0 })
 
     const other = await list({}, SVB)
     expect(names(other)).toEqual(['Farid'])
-    expect(other.body.data.counts).toEqual({ total: 1, online: 1, offline: 0, notSeen: 0, oltDown: 0, weak: 0, expiring7d: 0 })
+    expect(other.body.data.counts).toEqual({ total: 1, online: 1, offline: 0, notSeen: 0, oltDown: 0, weak: 0, expiring7d: 0, noBuilding: 0 })
     expect(other.body.data.facets).toEqual({
       zones: [{ id: z2.id, name: z2.name }],
       networkZones: [],
@@ -264,7 +264,7 @@ describe('GET /customers/list — filters', () => {
   it('filters combine with AND, and counts follow the filter', async () => {
     const both = await list({ operator: 'Airtel', conn: 'online' })
     expect(names(both).sort()).toEqual(['=SUM(A1)', 'Asha'])
-    expect(both.body.data.counts).toEqual({ total: 2, online: 2, offline: 0, notSeen: 0, oltDown: 0, weak: 0, expiring7d: 1 })
+    expect(both.body.data.counts).toEqual({ total: 2, online: 2, offline: 0, notSeen: 0, oltDown: 0, weak: 0, expiring7d: 1, noBuilding: 0 })
     const three = await list({ operator: 'Airtel', conn: 'online', expiry: '7d' })
     expect(names(three)).toEqual(['Asha'])
   })
@@ -407,7 +407,7 @@ describe('GET /customers/list — OLT not reachable', () => {
 
   it('counts: oltDown split out of notSeen', async () => {
     const res = await list({}, SVD)
-    expect(res.body.data.counts).toEqual({ total: 4, online: 1, offline: 0, notSeen: 2, oltDown: 1, weak: 0, expiring7d: 0 })
+    expect(res.body.data.counts).toEqual({ total: 4, online: 1, offline: 0, notSeen: 2, oltDown: 1, weak: 0, expiring7d: 0, noBuilding: 0 })
   })
 
   it('conn=olt_down is not_seen on a down OLT; conn=not_seen excludes them (keeps a null OLT)', async () => {

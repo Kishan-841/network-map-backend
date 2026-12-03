@@ -146,11 +146,11 @@ export const customerRepository = {
     return Object.fromEntries(groups.map((g) => [g.connState, g._count._all]))
   },
 
-  /** `{ [connState]: n }` of the customers stored on one OLT + PON inside these buildings — one grouped query. */
-  countSamePon: async ({ olt, pon, buildingIds }) => {
+  /** `{ [connState]: n }` of the customers stored on one OLT + PON inside the reader's scope — one grouped query. */
+  countSamePon: async ({ olt, pon, scopeWhere }) => {
     const groups = await prisma.customer.groupBy({
       by: ['connState'],
-      where: { connOlt: olt, connPon: pon, buildingId: { in: buildingIds } },
+      where: { AND: [scopeWhere, { connOlt: olt, connPon: pon }] },
       _count: { _all: true },
     })
     return Object.fromEntries(groups.map((g) => [g.connState, g._count._all]))

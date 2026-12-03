@@ -20,6 +20,7 @@ import {
   REFRESH_STALE_MS,
   toListRow,
 } from '../../lib/customer-list.js'
+import { createCustomerScope } from './customer-scope.js'
 import { NO_CONNECTION, mapLimit, pendingConnection, redactConnection, snapshotOf, summariseConnection } from '../../lib/olt-optical.js'
 
 /**
@@ -39,6 +40,7 @@ export function createCustomerService({
   getOltReachability = () => null,
   connectionDeadlineMs = 15000,
   refreshDeadlineMs = 10000,
+  customerScope = createCustomerScope({ buildingService, customerRepository }),
 }) {
   const TEXT_FIELDS = [
     'username',
@@ -109,26 +111,26 @@ export function createCustomerService({
    * throw it away, before every customer page and live check (audit, 1 Dec 2026).
    */
   async function readableCustomer(id, actor) {
-    const [customer, canRead] = await Promise.all([customerRepository.findWithBuilding(id), buildingService.readScope(actor)])
-    if (!customer?.building || !canRead(customer.building)) throw ApiError.notFound('Customer not found')
+    const [customer, scope] = await Promise.all([customerRepository.findWithBuilding(id), customerScope.of(actor)])
+    if (!scope.canRead(customer)) throw ApiError.notFound('Customer not found')
     return customer
   }
 
   async function getCustomer(id, actor) {
     const { building, ...customer } = await readableCustomer(id, actor)
     // Side by side, not one after another.
-    const [wings, down] = await Promise.all([customerRepository.listWings(customer.buildingId), downOlts()]) // downOlts: cached, never fatal
+    const [wings, down] = await Promise.all([
+      customer.buildingId ? customerRepository.listWings(customer.buildingId) : [],
+      downOlts(), // cached, never fatal
+    ])
     return {
       ...customer,
       wing: customer.wing ?? null,
       wings,
       oltReachable: oltReachableOf(customer.connOlt, down),
-      building: {
-        id: building.id,
-        buildingName: building.buildingName,
-        latitude: building.latitude,
-        longitude: building.longitude,
-      },
+      building: building
+        ? { id: building.id, buildingName: building.buildingName, latitude: building.latitude, longitude: building.longitude }
+        : null,
     }
   }
 
@@ -304,8 +306,8 @@ export function createCustomerService({
     const pon = live ? best.pon : customer.connPon
     if (olt == null || olt === '' || pon == null) return null
     try {
-      const buildings = await scopedBuildings(actor)
-      const by = await customerRepository.countSamePon({ olt, pon, buildingIds: buildings.map((b) => b.id) })
+      const scope = await customerScope.of(actor)
+      const by = await customerRepository.countSamePon({ olt, pon, scopeWhere: await scope.where() })
       const oltIsDown = Boolean(down?.has(olt))
       const total = Object.values(by).reduce((a, n) => a + n, 0)
       return {
@@ -547,32 +549,16 @@ export function createCustomerService({
 
   // ── Every customer the actor may see (spec 2026-10-21) ──
 
-  /**
-   * The buildings (with customers) this actor may read: the building read
-   * rule applied to lean rows, once per request. A role it allows nothing
-   * gets an empty list downstream, never a 403.
-   */
-  async function scopedBuildings(actor) {
-    const canRead = await buildingService.readScope(actor)
-    const rows = await customerRepository.listBuildingsWithCustomers()
-    // Always an explicit `buildingId IN` list, even for ADMIN — a scope check
-    // never relies on "nothing changed since the building query".
-    return rows.filter((b) => canRead(b))
-  }
-
-  /** The scope narrowed by the zone / building filters — never widened. */
-  function narrowedIds(buildings, query) {
-    return buildings
-      .filter((b) => (!query.zoneId || b.zoneId === query.zoneId) && (!query.buildingId || b.id === query.buildingId))
-      .map((b) => b.id)
-  }
+  /** The list filters that narrow the scope itself (never widen it). */
+  const scopeFilter = (query) => ({ zoneId: query.zoneId, buildingId: query.buildingId, noBuilding: query.noBuilding === 'true' })
 
   async function listAllCustomers(query, actor) {
     const now = new Date()
-    const [buildings, down] = await Promise.all([scopedBuildings(actor), downOlts()])
-    const where = customerListWhere(query, narrowedIds(buildings, query), now, down)
+    const [scope, down] = await Promise.all([customerScope.of(actor), downOlts()])
+    const { buildings } = scope
+    const where = customerListWhere(query, await scope.where(scopeFilter(query)), now, down)
     const oltDown = oltDownWhere(down)
-    const scopeWhere = { buildingId: { in: buildings.map((b) => b.id) } }
+    const scopeWhere = await scope.where()
     const page = query.page ?? 1
     const pageSize = query.pageSize ?? 50
     const and = (extra) => ({ AND: [where, extra] })
@@ -580,7 +566,7 @@ export function createCustomerService({
     // facets=0: the four whole-scope distinct lists are skipped (audit, 1 Dec 2026).
     const withFacets = query.facets !== '0'
     const facet = (field) => (withFacets ? customerRepository.distinctValues(field, scopeWhere) : null)
-    const [rows, total, byState, weak, expiring7d, oltDownCount, networkZones, operators, billingStatuses, planNames] =
+    const [rows, total, byState, weak, expiring7d, oltDownCount, noBuilding, networkZones, operators, billingStatuses, planNames] =
       await Promise.all([
         customerRepository.listPage({
           where,
@@ -593,6 +579,7 @@ export function createCustomerService({
         customerRepository.count(and({ connWeak: true })),
         customerRepository.count(and(expiryWhere('7d', now))),
         oltDown ? customerRepository.count(and(oltDown)) : 0,
+        customerRepository.count(and({ buildingId: null })),
         facet('networkZone'),
         facet('operator'),
         facet('status'),
@@ -615,6 +602,7 @@ export function createCustomerService({
         oltDown: oltDownCount,
         weak,
         expiring7d,
+        noBuilding,
       },
       facets: !withFacets ? null : {
         zones: [...zones.values()]
@@ -631,8 +619,8 @@ export function createCustomerService({
 
   /** The export: same filter and sort, up to CSV_CAP rows. */
   async function exportCustomersCsv(query, actor) {
-    const [buildings, down] = await Promise.all([scopedBuildings(actor), downOlts()])
-    const where = customerListWhere(query, narrowedIds(buildings, query), new Date(), down)
+    const [scope, down] = await Promise.all([customerScope.of(actor), downOlts()])
+    const where = customerListWhere(query, await scope.where(scopeFilter(query)), new Date(), down)
     const rows = await customerRepository.listPage({
       where,
       orderBy: customerListOrderBy(query.sort),
@@ -657,16 +645,15 @@ export function createCustomerService({
    */
   async function refreshCustomers({ ids, force = false }, actor) {
     const wanted = [...new Set(ids)]
-    const [buildings, down] = await Promise.all([scopedBuildings(actor), downOlts()])
+    const [scope, down] = await Promise.all([customerScope.of(actor), downOlts()])
+    const scopeWhere = await scope.where()
     const loadRows = () =>
-      buildings.length
-        ? customerRepository.listPage({
-            where: { AND: [{ id: { in: wanted } }, { buildingId: { in: buildings.map((b) => b.id) } }] },
-            orderBy: [{ id: 'asc' }],
-            skip: 0,
-            take: wanted.length,
-          })
-        : Promise.resolve([])
+      customerRepository.listPage({
+        where: { AND: [{ id: { in: wanted } }, scopeWhere] },
+        orderBy: [{ id: 'asc' }],
+        skip: 0,
+        take: wanted.length,
+      })
     let rows = await loadRows()
 
     const optical = getOpticalLookup()

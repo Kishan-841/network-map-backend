@@ -109,6 +109,8 @@ export const listAllQuerySchema = z.object({
   billingStatus: filterText,
   conn: filterEnum(['online', 'offline', 'not_seen', 'olt_down', 'not_linked', 'no_username', 'never']),
   weak: filterEnum(['true']),
+  // Only customers with no building (spec 2026-12-03-synnefo-all-customers).
+  noBuilding: filterEnum(['true']),
   expiry: filterEnum(['expired', '7d', '30d']),
   buildingId: filterText,
   planName: filterText,
