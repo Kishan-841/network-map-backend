@@ -43,6 +43,16 @@ const make = (queue, extra = {}) => {
 }
 
 describe('synnefo client', () => {
+  it('fetchActivePage: every zone, status filter 1 (Active — the text is ignored by Synnefo)', async () => {
+    const { client, calls } = make([...loginSeq(), res(fx('grid-last.html'))])
+    const page = await client.fetchActivePage({ page: 3 })
+    expect(page.rows.length).toBeGreaterThan(0)
+    const last = calls.at(-1)
+    expect(last.url).toContain('Userdetails%5Bzone%5D=&')
+    expect(last.url).toContain('Userdetails%5Bstatus%5D=1&')
+    expect(last.url).toContain('Userdetails_page=3')
+  })
+
   it('logs in, discovers the grid with Mobile No, fetches page 2', async () => {
     const { client, calls } = make([...loginSeq(), res(fx('grid-last.html'))])
     const page = await client.fetchZonePage({ zoneName: 'MORYA INTERNET', page: 2 })

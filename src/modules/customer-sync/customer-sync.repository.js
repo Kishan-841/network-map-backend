@@ -1,6 +1,9 @@
 import { prisma } from '../../lib/prisma.js'
-import { foldBuildingName } from '../../lib/customers.js'
+import { MERGE_FIELDS, foldBuildingName } from '../../lib/customers.js'
 import { customerRepository } from '../customers/customer.repository.js'
+
+const WRITE_CHUNK = 1000
+const UPDATE_CHUNK = 200
 
 const ci = (value) => ({ equals: value, mode: 'insensitive' })
 
@@ -108,4 +111,60 @@ export const customerSyncRepository = {
     }),
 
   listBuildingsForLookup: () => customerRepository.listBuildingsForLookup(),
+
+  // ── The whole-Synnefo pull (run-all-fetch.js, spec 2026-12-03) ──
+
+  /** Every customer with a username: what a pull compares against (the merge fields + building). */
+  listCustomersForSync: () =>
+    prisma.customer.findMany({
+      where: { username: { not: null } },
+      select: { id: true, buildingId: true, ...Object.fromEntries(MERGE_FIELDS.map((f) => [f, true])) },
+    }),
+
+  /** Inserts in chunks; a username taken meanwhile is skipped. Returns how many were written. */
+  createCustomers: async (rows) => {
+    let count = 0
+    for (let i = 0; i < rows.length; i += WRITE_CHUNK) {
+      const res = await prisma.customer.createMany({ data: rows.slice(i, i + WRITE_CHUNK), skipDuplicates: true })
+      count += res.count
+    }
+    return count
+  },
+
+  /** `[{ id, data }]` → one transaction per chunk. Returns how many rows changed. */
+  updateCustomers: async (updates) => {
+    let count = 0
+    for (let i = 0; i < updates.length; i += UPDATE_CHUNK) {
+      const chunk = updates.slice(i, i + UPDATE_CHUNK)
+      const res = await prisma.$transaction(chunk.map(({ id, data }) => prisma.customer.updateMany({ where: { id }, data })))
+      count += res.reduce((sum, r) => sum + r.count, 0)
+    }
+    return count
+  },
+
+  /** `[{ id, buildingId }]` — only where the customer still has none (a hand-picked building set meanwhile wins). */
+  setBuildingsIfNone: async (rows) => {
+    let count = 0
+    for (let i = 0; i < rows.length; i += UPDATE_CHUNK) {
+      const chunk = rows.slice(i, i + UPDATE_CHUNK)
+      const res = await prisma.$transaction(
+        chunk.map(({ id, buildingId }) => prisma.customer.updateMany({ where: { id, buildingId: null }, data: { buildingId } })),
+      )
+      count += res.reduce((sum, r) => sum + r.count, 0)
+    }
+    return count
+  },
+
+  /** Id + username of every customer inside `where` — the delete step's candidates. */
+  listForDelete: (where = {}) => prisma.customer.findMany({ where, select: { id: true, username: true } }),
+
+  /** Deletes by id in chunks (complaints cascade). Returns how many went. */
+  deleteCustomers: async (ids) => {
+    let count = 0
+    for (let i = 0; i < ids.length; i += WRITE_CHUNK) {
+      const res = await prisma.customer.deleteMany({ where: { id: { in: ids.slice(i, i + WRITE_CHUNK) } } })
+      count += res.count
+    }
+    return count
+  },
 }
