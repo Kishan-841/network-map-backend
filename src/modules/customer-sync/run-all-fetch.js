@@ -9,6 +9,12 @@ const PAGE_SIZE = 25
 /** Deletes only when the read holds at least this share of the customers we store (a short read is a Synnefo problem). */
 const MIN_SHARE = 0.9
 
+/**
+ * Most customers one pull may delete: 200, or 2 % of those stored if more (final review #4). Normal churn is tens a night;
+ * more means Synnefo's filter or grid changed — skip the deletes and say so on the ADMIN card instead.
+ */
+export const deleteCap = (storedCount) => Math.max(200, Math.ceil(0.02 * storedCount))
+
 class StopRun extends Error {}
 
 const isActive = (status) => String(status ?? '').trim().toLowerCase() === 'active'
@@ -50,6 +56,7 @@ export async function runAllFetch({
   maxConsecutiveErrors = 3,
   shouldStop = () => false,
   deleteScope = {},
+  maxDeletes = deleteCap,
 }) {
   const startedAt = now()
   let loginFailed = false
@@ -167,13 +174,18 @@ export async function runAllFetch({
     // ── 3. Synnefo is the source: drop who it no longer lists ──
     const report = { breakdown, deleteSkipped: null }
     const storedCount = inScope.filter((c) => c.username).length
+    // A username read twice means rows slid across a page boundary — and then another may have been missed, even when the
+    // total never moved (one customer left and one joined mid-read; final review #1).
+    if (breakdown.duplicate > 0) moved = true
+    const goneIds = inScope.filter((c) => !c.username || !byUsername.has(c.username)).map((c) => c.id)
     if (moved) {
       report.deleteSkipped = 'Synnefo changed during the read (customers activated meanwhile) — nothing deleted this time'
     } else if (byUsername.size < MIN_SHARE * storedCount) {
       report.deleteSkipped = `Only ${byUsername.size} Active customers read against ${storedCount} stored — nothing deleted`
+    } else if (goneIds.length > maxDeletes(storedCount)) {
+      report.deleteSkipped = `${goneIds.length} customers no longer in Synnefo — more than the ${maxDeletes(storedCount)} one pull may remove; nothing deleted (check Synnefo, then delete by hand)`
     } else {
-      const ids = inScope.filter((c) => !c.username || !byUsername.has(c.username)).map((c) => c.id)
-      breakdown.deleted = await repo.deleteCustomers(ids)
+      breakdown.deleted = await repo.deleteCustomers(goneIds)
     }
 
     const skippedCount = breakdown.noUsername + breakdown.duplicate

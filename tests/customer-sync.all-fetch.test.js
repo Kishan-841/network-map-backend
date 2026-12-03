@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { prisma } from '../src/lib/prisma.js'
 import { customerSyncRepository } from '../src/modules/customer-sync/customer-sync.repository.js'
-import { runAllFetch, ALL_ZONES } from '../src/modules/customer-sync/run-all-fetch.js'
+import { runAllFetch, ALL_ZONES, deleteCap } from '../src/modules/customer-sync/run-all-fetch.js'
 
 // The whole-Synnefo pull (spec 2026-12-03-synnefo-all-customers). Fake Synnefo, real DB; every test deletes only inside
 // its own `deleteScope` (production passes {}).
@@ -24,9 +24,12 @@ const grid = (p, username, extra = {}) => ({
 })
 
 /** pages: rows split 25 a page; `totals` overrides the total a page reports. */
-function fakeClient(rows, { totals = {} } = {}) {
+function fakeClient(rows, { totals = {}, pages = null } = {}) {
   return {
-    fetchActivePage: async ({ page }) => ({ total: totals[page] ?? rows.length, rows: rows.slice((page - 1) * 25, page * 25) }),
+    fetchActivePage: async ({ page }) => ({
+      total: totals[page] ?? rows.length,
+      rows: pages ? (pages[page - 1] ?? []) : rows.slice((page - 1) * 25, page * 25),
+    }),
   }
 }
 
@@ -39,6 +42,7 @@ async function pull(p, rows, opts = {}) {
     repo: customerSyncRepository,
     recordLog: () => {},
     deleteScope: { username: { startsWith: p } },
+    ...(opts.run ?? {}),
   })
   return prisma.customerSyncRun.findUnique({ where: { id: run.id } })
 }
@@ -142,6 +146,36 @@ describe('runAllFetch', () => {
     expect(await prisma.complaint.count({ where: { externalNo: `${p}-cmp` } })).toBe(0)
     expect(await stored(p, 'new')).not.toBeNull()
     expect(run.report.breakdown.deleted).toBe(1)
+  })
+
+  // Final review #1: one customer leaves and one joins during the read — the total never changes, but a row slides
+  // across a page boundary: one is read twice, another never. The missed one is still Active and must not be deleted.
+  it('a net-zero shift (same total, one row read twice, one missed) deletes nothing', async () => {
+    const p = `${RUN}i`
+    const rows = Array.from({ length: 30 }, (_, i) => grid(p, `r${String(i).padStart(2, '0')}`))
+    for (const r of rows) await store(p, r.Username.slice(p.length + 1))
+    const pages = [rows.slice(0, 25), [rows[24], ...rows.slice(25, 29)]] // r29 never read, r24 twice
+    const run = await pull(p, rows, { pages })
+    expect(run.report.breakdown.duplicate).toBe(1)
+    expect(await stored(p, 'r29')).not.toBeNull()
+    expect(run.report.breakdown.deleted).toBe(0)
+    expect(run.report.deleteSkipped).toMatch(/changed during the read/)
+  })
+
+  // Final review #4: a steady, ≥90 % read can still mean hundreds of deletes if Synnefo's filter quietly narrows.
+  it('more deletes than the nightly cap → nothing deleted, the count reported', async () => {
+    const p = `${RUN}j`
+    for (let i = 0; i < 10; i++) await store(p, `k${i}`)
+    const rows = Array.from({ length: 9 }, (_, i) => grid(p, `k${i}`)).concat([grid(p, 'n1'), grid(p, 'n2')])
+    const run = await pull(p, rows, { run: { maxDeletes: () => 0 } })
+    expect(await stored(p, 'k9')).not.toBeNull()
+    expect(run.report.breakdown.deleted).toBe(0)
+    expect(run.report.deleteSkipped).toMatch(/1 customers? .*more than the 0/)
+  })
+
+  it('the nightly delete cap: 200, or 2 % of what we store if more', () => {
+    expect(deleteCap(994)).toBe(200)
+    expect(deleteCap(17000)).toBe(340)
   })
 
   it('rows with no username are skipped and reported', async () => {
