@@ -8,6 +8,7 @@ import { getOltReachability, getOpticalLookup } from './optical-lookup.js'
 import { customerRepository } from './customer.repository.js'
 import { createCustomerService } from './customer.service.js'
 import { csvFilename } from '../../lib/customer-list.js'
+import { customersWorkbook, customerWorkbookFilename } from './customer-workbook.js'
 
 // The list read rides the buildings read rule, so the buildings service is
 // assembled here exactly as building.controller.js does — same repositories,
@@ -49,6 +50,20 @@ export const customerController = {
   },
 
   /** The current filter as a CSV file (cap 5 000; X-Truncated when cut short). */
+  /** ADMIN backup: every customer as .xlsx in the upload template's columns (3 Dec 2026). */
+  async exportWorkbook(req, res, next) {
+    try {
+      const customers = await customerRepository.listForExport()
+      const buffer = await customersWorkbook(customers)
+      res.locals.exportCount = customers.length
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      res.setHeader('Content-Disposition', `attachment; filename="${customerWorkbookFilename()}"`)
+      res.send(Buffer.from(buffer))
+    } catch (err) {
+      next(err)
+    }
+  },
+
   async exportCsv(req, res, next) {
     try {
       const { csv, truncated } = await customerService.exportCustomersCsv(req.validatedQuery, req.user)

@@ -178,6 +178,13 @@ export const customerRepository = {
     return byBuilding
   },
 
+  /** Every customer, for the ADMIN backup workbook (building + wing names, the upload's columns). */
+  listForExport: () =>
+    prisma.customer.findMany({
+      orderBy: [{ building: { buildingName: 'asc' } }, { name: 'asc' }],
+      include: { wing: { select: { name: true } }, building: { select: { buildingName: true } } },
+    }),
+
   /** Every stored customer of these buildings, with the names the import report shows. */
   listForImport: (buildingIds) =>
     prisma.customer.findMany({
