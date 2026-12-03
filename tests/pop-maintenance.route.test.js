@@ -98,12 +98,27 @@ describe('filling it in', () => {
     expect(r.photos[0]).toMatchObject({ item: 'RACK', phase: 'BEFORE', latitude: 18.52, longitude: 73.85 })
     expect(r.photos[0].url).toContain('?signed')
   })
-  it('re-taking replaces the photo (and its file)', async () => {
+  it('up to 3 photos per item and phase, each kept (owner, 3 Dec 2026); a 4th is refused', async () => {
     const before = files.size
     expect((await photo(IDS.tech, report.id, 'RACK', 'BEFORE')).status).toBe(201)
-    expect(files.size).toBe(before)
+    expect((await photo(IDS.tech, report.id, 'RACK', 'BEFORE')).status).toBe(201)
+    expect(files.size).toBe(before + 2)
+    const fourth = await photo(IDS.tech, report.id, 'RACK', 'BEFORE')
+    expect(fourth.status).toBe(400)
+    expect(fourth.body.error.message).toMatch(/3 photos/)
+    expect(files.size).toBe(before + 2)
     const r = (await request(app).get(`/api/v1/pop-maintenance/${report.id}`).set(...as(IDS.tech))).body.data
-    expect(r.photos).toHaveLength(1)
+    const rack = r.photos.filter((p) => p.item === 'RACK' && p.phase === 'BEFORE')
+    expect(rack).toHaveLength(3)
+    expect(rack.map((p) => p.takenAt)).toEqual([...rack.map((p) => p.takenAt)].sort())
+    // The other phase has its own 3.
+    expect((await photo(IDS.tech, report.id, 'RACK', 'AFTER')).status).toBe(201)
+  })
+  it('removing one of three frees its place', async () => {
+    const r = (await request(app).get(`/api/v1/pop-maintenance/${report.id}`).set(...as(IDS.tech))).body.data
+    const one = r.photos.find((p) => p.item === 'RACK' && p.phase === 'BEFORE')
+    expect((await request(app).delete(`/api/v1/pop-maintenance/${report.id}/photos/${one.id}`).set(...as(IDS.tech))).status).toBe(200)
+    expect((await photo(IDS.tech, report.id, 'RACK', 'BEFORE')).status).toBe(201)
   })
   it('bad item / phase / file are refused', async () => {
     expect((await photo(IDS.tech, report.id, 'TOASTER', 'BEFORE')).status).toBe(400)

@@ -11,6 +11,8 @@ import { popZoneScope } from '../../lib/visibility.js'
  */
 export const ITEMS = ['RACK', 'SWITCH', 'MIKROTIK', 'OLT', 'FMS', 'PATCH_CORD_LABELS', 'CASSETTE_SPLITTER']
 export const PHASES = ['BEFORE', 'AFTER']
+/** Photos per item per phase (owner, 3 Dec 2026). */
+export const PHOTOS_PER_SLOT = 3
 export const FILERS = new Set(['TECHNICIAN', 'AREA_HEAD'])
 export const PHOTO_PREFIX = 'pop-maintenance'
 
@@ -27,7 +29,7 @@ const INCLUDE = {
   pop: { select: { id: true, name: true } },
   createdBy: PERSON,
   decidedBy: PERSON,
-  photos: { orderBy: [{ item: 'asc' }, { phase: 'asc' }] },
+  photos: { orderBy: [{ item: 'asc' }, { phase: 'asc' }, { takenAt: 'asc' }] },
 }
 
 /** Whose reports an actor sees: ADMIN all; AREA_HEAD own + their technicians'; TECHNICIAN own. */
@@ -132,23 +134,31 @@ export function createPopMaintenanceService({ now = () => new Date() } = {}) {
       return shape(await prisma.popMaintenance.update({ where: { id }, data: { rackSizeU }, include: INCLUDE }))
     },
 
-    /** One photo per item per phase: a new one replaces the old (and its file). */
+    /** Up to PHOTOS_PER_SLOT photos per item per phase (owner, 3 Dec 2026); each one is kept. */
     async addPhoto(actor, id, { item, phase, latitude, longitude }, file) {
       if (!ITEMS.includes(item)) throw ApiError.badRequest('Unknown item')
       if (!PHASES.includes(phase)) throw ApiError.badRequest('Phase must be BEFORE or AFTER')
       if (!file) throw ApiError.badRequest('No photo (field name: file)')
       await editable(actor, id)
+      const slot = { maintenanceId: id, item, phase }
+      const full = () => ApiError.badRequest(`Up to ${PHOTOS_PER_SLOT} photos per item for Before and After — remove one first`)
+      // Cheap refusal before the upload; the real check is under the lock below.
+      if ((await prisma.popMaintenancePhoto.count({ where: slot })) >= PHOTOS_PER_SLOT) throw full()
       const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[file.mimetype]
       const { url } = await storage().save({ buffer: file.buffer, extension: ext, contentType: file.mimetype, prefix: `${PHOTO_PREFIX}/${id}` })
-      const old = await prisma.popMaintenancePhoto.findUnique({ where: { maintenanceId_item_phase: { maintenanceId: id, item, phase } } })
-      const data = { url, latitude: latitude ?? null, longitude: longitude ?? null, takenAt: now(), deletedAt: null }
-      const photo = await prisma.popMaintenancePhoto.upsert({
-        where: { maintenanceId_item_phase: { maintenanceId: id, item, phase } },
-        create: { maintenanceId: id, item, phase, ...data },
-        update: data,
-      })
-      const oldKey = fileKey(old?.url)
-      if (oldKey) await storage().delete({ key: oldKey }).catch(() => {})
+      let photo
+      try {
+        // One report's uploads count one at a time, so two at once can't both take the last place.
+        photo = await prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'pop-maintenance-photo:' + id}))`
+          if ((await tx.popMaintenancePhoto.count({ where: slot })) >= PHOTOS_PER_SLOT) throw full()
+          return tx.popMaintenancePhoto.create({ data: { ...slot, url, latitude: latitude ?? null, longitude: longitude ?? null, takenAt: now() } })
+        })
+      } catch (e) {
+        const key = fileKey(url)
+        if (key) await storage().delete({ key }).catch(() => {})
+        throw e
+      }
       return { ...photo, url: storage().readUrl ? await storage().readUrl(url) : url }
     },
 
