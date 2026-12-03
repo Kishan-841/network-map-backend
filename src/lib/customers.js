@@ -162,7 +162,7 @@ export const MERGE_FIELDS = [
   'username', 'name', 'address', 'mobile', 'email', 'site', 'operator',
   'networkZone', 'planName', 'planAmount', 'planValidityDays', 'autoRenewal',
   'planActivatedAt', 'planExpiresAt', 'status', 'ageingDays', 'wingId',
-  'ponNumber', 'olt',
+  'ponNumber', 'olt', 'synnefoBuilding',
 ]
 
 const sameValue = (a, b) => {

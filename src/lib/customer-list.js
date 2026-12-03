@@ -126,6 +126,7 @@ export function toListRow(c, downOlts = new Set()) {
     olt: c.olt,
     // No building = Synnefo's building isn't one of ours yet (spec 2026-12-03).
     building: c.building ? { id: c.building.id, buildingName: c.building.buildingName } : null,
+    synnefoBuilding: c.synnefoBuilding ?? null,
     wing: c.wing ? { id: c.wing.id, name: c.wing.name } : null,
     zone: c.building?.zone ? { id: c.building.zone.id, name: c.building.zone.name } : null,
     connState: c.connState,

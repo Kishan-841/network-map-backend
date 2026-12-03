@@ -923,6 +923,8 @@ model Customer {
   /// Null = Synnefo's building isn't one of ours (spec 2026-12-03); staff can put it under one.
   buildingId       String?
   building         Building?     @relation(fields: [buildingId], references: [id], onDelete: SetNull)
+  /// Synnefo's own building name — a hint for "Add to building", written by every pull.
+  synnefoBuilding  String?
   wingId           String?
   wing             BuildingWing? @relation(fields: [wingId], references: [id], onDelete: SetNull)
   ponNumber        String?

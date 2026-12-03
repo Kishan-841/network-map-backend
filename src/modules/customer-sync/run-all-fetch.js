@@ -21,6 +21,7 @@ function toCustomerData(row) {
     username: row.username,
     name: row.name || row.username,
     mobile: normaliseMobile(row.mobile) ?? '',
+    synnefoBuilding: row.buildingName,
   }
 }
 

@@ -8,6 +8,8 @@ import { runAllFetch, ALL_ZONES } from '../src/modules/customer-sync/run-all-fet
 const RUN = `caf${Date.now()}`
 let zone, user, tower, other
 let n = 0
+// Only the runs this file made: a real pull may be running against the same dev DB.
+const madeRuns = []
 
 const grid = (p, username, extra = {}) => ({
   'Sr.no': String(++n),
@@ -30,6 +32,7 @@ function fakeClient(rows, { totals = {} } = {}) {
 
 async function pull(p, rows, opts = {}) {
   const run = await customerSyncRepository.createRun({ zoneName: ALL_ZONES, dryRun: false, startedById: null })
+  madeRuns.push(run.id)
   await runAllFetch({
     run,
     client: fakeClient(rows, opts),
@@ -58,7 +61,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await prisma.complaint.deleteMany({ where: { externalNo: { startsWith: RUN } } })
   await prisma.customer.deleteMany({ where: { username: { startsWith: RUN } } })
-  await prisma.customerSyncRun.deleteMany({ where: { zoneName: ALL_ZONES, createdAt: { gte: new Date(Date.now() - 3600_000) } } })
+  await prisma.customerSyncRun.deleteMany({ where: { id: { in: madeRuns } } })
   await prisma.building.deleteMany({ where: { zoneId: zone.id } })
   await prisma.user.delete({ where: { id: user.id } })
   await prisma.zone.delete({ where: { id: zone.id } })
@@ -74,7 +77,7 @@ describe('runAllFetch', () => {
     ])
     expect(run.status).toBe('DONE')
     expect(await stored(p, 'in')).toMatchObject({ buildingId: tower.id, mobile: '9800000000', status: 'Active', networkZone: zone.name })
-    expect((await stored(p, 'out')).buildingId).toBeNull()
+    expect(await stored(p, 'out')).toMatchObject({ buildingId: null, synnefoBuilding: 'Somewhere Not Ours' })
     expect(await stored(p, 'off')).toBeNull()
     expect(run.createdCount).toBe(2)
     expect(run.report.breakdown).toMatchObject({ read: 3, active: 2, created: 2, noBuilding: 1 })

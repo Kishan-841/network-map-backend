@@ -44,7 +44,7 @@ beforeAll(async () => {
     prisma.customer.create({ data: { username: `${S}-${key}`, name: `${S} ${key}`, mobile: '9000000000', ...data } }).then((r) => (c[key] = r))
   await cust('inBuilding', { buildingId: inA.id, networkZone: zA.name })
   // Same zone as the surveyor's, spelled differently.
-  await cust('lessA', { networkZone: `  ${S} morya-internet ` })
+  await cust('lessA', { networkZone: `  ${S} morya-internet `, synnefoBuilding: 'Silver Oak' })
   await cust('lessB', { networkZone: zB.name })
   await cust('lessUnknown', { networkZone: `${S} NOT OURS` })
   await cust('lessNone', { networkZone: null })
@@ -73,7 +73,7 @@ describe('customers without a building — who sees them', () => {
     expect(res.status).toBe(200)
     expect(names(res)).toEqual([`${S} inBuilding`, `${S} lessA`, `${S} lessB`, `${S} lessNone`, `${S} lessUnknown`])
     const row = res.body.data.rows.find((r) => r.name === `${S} lessA`)
-    expect(row).toMatchObject({ building: null, zone: null })
+    expect(row).toMatchObject({ building: null, zone: null, synnefoBuilding: 'Silver Oak' })
   })
 
   it('a surveyor sees the building-less customers of their zone (name folded), not other zones', async () => {
