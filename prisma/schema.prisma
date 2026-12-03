@@ -1842,11 +1842,16 @@ model FiberCut {
   /// The cable's core count: 2, 4, 6, 8, 12, 16, 24, 48.
   coreCount      Int
   details        String?
+  /// The cut fibre's ID as printed on the cable (owner, 3 Dec 2026) — needed to report.
+  cutFiberLabel  String?
   status         FiberCutStatus @default(DRAFT)
   /// Camera photos under fibre-cuts/<id>/ — the fibre ID must be visible.
   beforePhotoUrl String?
   afterPhotoUrl  String?
   afterNote      String?
+  /// The one new fibre used for the repair (owner, 3 Dec 2026) — needed to close. afterNote is its notes.
+  repairFiberLabel String?
+  repairCoreCount  Int?
   reportedAt     DateTime?
   decidedAt      DateTime?
   decidedById    String?
