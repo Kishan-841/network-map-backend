@@ -21,7 +21,7 @@ export async function requireAuth(req, res, next) {
   try {
     // Re-read the user each request so deactivation and role changes take
     // effect immediately instead of lingering until the token expires.
-    const user = await userRepository.findById(payload.sub)
+    const user = await userRepository.findForAuth(payload.sub)
     if (!user || !user.isActive) return next(ApiError.unauthorized())
     req.user = {
       id: user.id,

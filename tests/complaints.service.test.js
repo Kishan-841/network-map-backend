@@ -4,13 +4,14 @@ import { createComplaintsService } from '../src/modules/complaints/complaints.se
 // The remarks-on-open behaviour, with fakes (the route test covers scope and the list).
 const NOW = Date.parse('2026-10-26T08:00:00Z')
 
-function setup({ remarks, remarksFetchedAt = null, deadline = 20 }) {
-  const stored = { list: [], fetchedAt: remarksFetchedAt }
+function setup({ remarks, remarksFetchedAt = null, deadline = 20, inScope = true }) {
+  const stored = { list: [], fetchedAt: remarksFetchedAt, reads: 0 }
   const repo = {
     async findDetail(id) {
+      stored.reads += 1
       return {
         id, externalNo: 'COMP1', status: 'PENDING', remarksFetchedAt: stored.fetchedAt,
-        customer: { id: 'c1', name: 'C', username: 'u', mobile: null, buildingId: 'b1', building: { id: 'b1' }, wing: null },
+        customer: { id: 'c1', name: 'C', username: 'u', mobile: null, buildingId: 'b1', building: { id: 'b1', zoneId: 'z1', createdById: 'u0', source: 'COVERAGE', permissionApproval: null }, wing: null },
         events: [], remarks: stored.list,
       }
     },
@@ -27,10 +28,11 @@ function setup({ remarks, remarksFetchedAt = null, deadline = 20 }) {
   const service = createComplaintsService({
     complaintsRepository: repo,
     customerRepository: {},
-    buildingService: { getBuilding: async () => ({ id: 'b1' }) },
+    // The cheap read rule — never the full building load (audit, 1 Dec 2026).
+    buildingService: { readScope: async () => () => inScope, getBuilding: async () => { throw new Error('full building load') } },
     getSource: () => source,
     now: () => NOW,
-    remarksDeadlineMs: deadline,
+    ...(deadline === undefined ? {} : { remarksDeadlineMs: deadline }),
   })
   return { service, stored, calls: () => calls }
 }
@@ -70,5 +72,25 @@ describe('complaint page — remarks from the source', () => {
     const { service, calls } = setup({ remarks: async () => answer, remarksFetchedAt: new Date(NOW - 60_000) })
     await service.getComplaint('k1', { role: 'ADMIN' })
     expect(calls()).toBe(0)
+  })
+})
+
+describe('complaint page speed (audit, 1 Dec 2026: 2.4 s waiting for Synnefo)', () => {
+  it('by default answers at once with the stored remarks while the source is slow', async () => {
+    const { service } = setup({ deadline: undefined, remarks: async () => { await sleep(1500); return answer } })
+    const t = Date.now()
+    const d = await service.getComplaint('k1', { role: 'ADMIN' })
+    expect(Date.now() - t).toBeLessThan(500)
+    expect(d).toMatchObject({ remarksRefreshing: true })
+  })
+  it('out of scope is still a 404, decided from the building fields the complaint already has', async () => {
+    const { service } = setup({ inScope: false, remarks: async () => answer })
+    await expect(service.getComplaint('k1', { role: 'TECHNICIAN', id: 'u9' })).rejects.toMatchObject({ status: 404 })
+  })
+  it('a refresh in time does not read the whole complaint again', async () => {
+    const { service, stored } = setup({ remarks: async () => answer })
+    const d = await service.getComplaint('k1', { role: 'ADMIN' })
+    expect(d.remarks).toHaveLength(1)
+    expect(stored.reads).toBe(1)
   })
 })

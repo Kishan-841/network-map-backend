@@ -1811,7 +1811,8 @@ model PopMaintenancePhoto {
   takenAt       DateTime           @default(now())
   deletedAt     DateTime?
 
-  @@unique([maintenanceId, item, phase])
+  /// Up to 3 per item per phase (owner, 3 Dec 2026) — enforced in the service.
+  @@index([maintenanceId, item, phase])
   @@index([takenAt])
 }
 
@@ -1841,11 +1842,16 @@ model FiberCut {
   /// The cable's core count: 2, 4, 6, 8, 12, 16, 24, 48.
   coreCount      Int
   details        String?
+  /// The cut fibre's ID as printed on the cable (owner, 3 Dec 2026) — needed to report.
+  cutFiberLabel  String?
   status         FiberCutStatus @default(DRAFT)
   /// Camera photos under fibre-cuts/<id>/ — the fibre ID must be visible.
   beforePhotoUrl String?
   afterPhotoUrl  String?
   afterNote      String?
+  /// The one new fibre used for the repair (owner, 3 Dec 2026) — needed to close. afterNote is its notes.
+  repairFiberLabel String?
+  repairCoreCount  Int?
   reportedAt     DateTime?
   decidedAt      DateTime?
   decidedById    String?
@@ -1983,4 +1989,37 @@ model TrackingAlert {
 
   @@unique([userId, since])
   @@index([createdAt])
+}
+
+/// Open connection enquiries copied from Synnefo's "Enquiry Management" grid every 15 min
+/// (spec docs/superpowers/specs/2026-12-02-synnefo-enquiries-design.md). Read-only mirror: a row is
+/// removed when a complete pass no longer finds it (completed, dead end or deleted in Synnefo).
+model SynnefoEnquiry {
+  id                String    @id @default(cuid())
+  /// "ENQ-130908"
+  externalNo        String    @unique
+  stageCode         Int
+  stageText         String
+  subCategory       String?
+  customerName      String?
+  mobile            String?
+  pinCode           String?
+  address           String?
+  building          String?
+  connectionsNeeded String?
+  /// Synnefo's zone name — matched to our Zone names (folded) when read.
+  zoneName          String?
+  leadSource        String?
+  followUpAt        DateTime?
+  lastUpdateAt      DateTime?
+  createdOnAt       DateTime?
+  salesExecutive    String?
+  salesTl           String?
+  /// When a pass last wrote it (new or changed); unchanged rows are not rewritten (2 Dec 2026).
+  seenAt            DateTime
+  updatedAt         DateTime  @updatedAt
+
+  @@index([zoneName])
+  @@index([stageCode])
+  @@index([lastUpdateAt])
 }

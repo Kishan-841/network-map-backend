@@ -37,6 +37,19 @@ async function recomputeDay(userId, day) {
   await prisma.trackingDay.upsert({ where: { userId_day: { userId, day } }, create: { userId, day, ...data }, update: data })
 }
 
+/**
+ * Each person's newest point. Prisma's `distinct` reads every matching row and drops duplicates in
+ * JS — up to 90 days of points per technician, every minute per open team map (audit, 1 Dec 2026).
+ * DISTINCT ON uses the (userId, at) unique index instead.
+ */
+export function lastPoints(ids) {
+  if (!ids.length) return Promise.resolve([])
+  return prisma.$queryRaw`
+    SELECT DISTINCT ON ("userId") "userId", "at", "latitude", "longitude", "accuracy"
+    FROM "LocationPoint" WHERE "userId" = ANY(${ids})
+    ORDER BY "userId", "at" DESC`
+}
+
 const emptyDay = (date) => ({ date, pointCount: 0, distanceMeters: 0, firstAt: null, lastAt: null, places: [], gaps: [] })
 
 /** A phone clock this far off is corrected (2 min: below that it is just the network delay). */
@@ -83,7 +96,7 @@ export function createTrackingService({ now = () => new Date() } = {}) {
       const ids = people.map((u) => u.id)
       const today = istDay(now())
       const [lasts, days] = await Promise.all([
-        prisma.locationPoint.findMany({ where: { userId: { in: ids } }, distinct: ['userId'], orderBy: [{ userId: 'asc' }, { at: 'desc' }], select: { userId: true, at: true, latitude: true, longitude: true, accuracy: true } }),
+        lastPoints(ids),
         prisma.trackingDay.findMany({ where: { userId: { in: ids }, day: today } }),
       ])
       const lastOf = new Map(lasts.map((l) => [l.userId, l]))

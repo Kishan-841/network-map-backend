@@ -1,3 +1,4 @@
+import { enquiryRoutes } from './modules/enquiries/enquiries.routes.js'
 import path from 'node:path'
 import express from 'express'
 import cors from 'cors'
@@ -96,6 +97,7 @@ export function createApp() {
   })
 
   app.use('/api/v1/auth', authRoutes)
+  app.use('/api/v1/enquiries', enquiryRoutes)
   // External partners — a separate auth surface with its own token audience.
   app.use('/api/v1/partner-auth', partnerAuthRoutes)
   app.use('/api/v1/partner-invites', inviteRoutes)

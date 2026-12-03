@@ -1,5 +1,8 @@
+import { cachedFor } from '../../lib/ttl-cache.js'
 import { prisma } from '../../lib/prisma.js'
 import { NO_CONNECTION } from '../../lib/olt-optical.js'
+
+const SCOPE_CACHE_MS = Number(process.env.SCOPE_CACHE_MS ?? 30_000)
 
 export const customerRepository = {
   listByBuilding: (buildingId) =>
@@ -11,6 +14,18 @@ export const customerRepository = {
 
   findById: (id) =>
     prisma.customer.findUnique({ where: { id }, include: { wing: { select: { id: true, name: true } } } }),
+
+  /** One customer with the building fields its page shows and its read rule needs — no full building load. */
+  findWithBuilding: (id) =>
+    prisma.customer.findUnique({
+      where: { id },
+      include: {
+        wing: { select: { id: true, name: true } },
+        building: {
+          select: { id: true, buildingName: true, latitude: true, longitude: true, zoneId: true, createdById: true, source: true, permissionApproval: true },
+        },
+      },
+    }),
 
   /** The building's located wings, for the wing picker and the list's grouping. */
   listWings: (buildingId) =>
@@ -85,7 +100,9 @@ export const customerRepository = {
    * read rule needs (readScope + isVisibleBuilding) and the names the list's
    * pickers show. One query; the scope is applied in memory by the service.
    */
-  listBuildingsWithCustomers: () =>
+  // Read on every complaints/customers request and the badge (every minute per user): shared for
+  // SCOPE_CACHE_MS (30 s; 0 in tests). Each caller still filters it by their own read rule.
+  listBuildingsWithCustomers: cachedFor(() =>
     prisma.building.findMany({
       where: { customers: { some: {} } },
       select: {
@@ -99,6 +116,14 @@ export const customerRepository = {
       },
       orderBy: [{ buildingName: 'asc' }, { id: 'asc' }],
     }),
+    SCOPE_CACHE_MS,
+    Date.now,
+    // Re-read the moment any building changes (zone, approval, owner, added, deleted).
+    async () => {
+      const r = await prisma.building.aggregate({ _max: { updatedAt: true }, _count: { _all: true } })
+      return `${r._max.updatedAt?.getTime() ?? 0}:${r._count._all}`
+    },
+  ),
 
   /** One page (or the export's first `take`) of the filtered list. */
   listPage: ({ where, orderBy, skip, take }) =>

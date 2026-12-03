@@ -98,14 +98,21 @@ export function createFiberCutService({ now = () => new Date() } = {}) {
     async create(actor, body) {
       if (!FILERS.has(actor.role)) throw ApiError.forbidden('Only technicians and area heads report fibre cuts')
       const place = await placeOf(actor, body)
-      const c = await prisma.fiberCut.create({ data: { ...place, details: body.details?.trim() || null, createdById: actor.id }, include: INCLUDE })
+      const c = await prisma.fiberCut.create({
+        data: { ...place, details: body.details?.trim() || null, cutFiberLabel: body.cutFiberLabel?.trim() || null, createdById: actor.id },
+        include: INCLUDE,
+      })
       return shape(c)
     },
     async update(actor, id, body) {
       const c = await mine(actor, id)
       if (c.status !== 'DRAFT') throw ApiError.conflict('This report has been sent')
       const place = await placeOf(actor, { zoneId: body.zoneId ?? c.zoneId, fiberId: body.fiberId !== undefined ? body.fiberId : c.fiberId, routeName: body.routeName ?? (body.fiberId !== undefined ? undefined : c.routeName), coreCount: body.coreCount ?? (body.fiberId !== undefined ? undefined : c.coreCount) })
-      return shape(await prisma.fiberCut.update({ where: { id }, data: { ...place, ...(body.details !== undefined && { details: body.details?.trim() || null }) }, include: INCLUDE }))
+      return shape(await prisma.fiberCut.update({ where: { id }, data: {
+            ...place,
+            ...(body.details !== undefined && { details: body.details?.trim() || null }),
+            ...(body.cutFiberLabel !== undefined && { cutFiberLabel: body.cutFiberLabel?.trim() || null }),
+          }, include: INCLUDE }))
     },
     /** BEFORE while a draft; AFTER once approved. A new photo replaces the old (and its file). */
     async photo(actor, id, phase, file) {
@@ -126,6 +133,7 @@ export function createFiberCutService({ now = () => new Date() } = {}) {
       const c = await mine(actor, id)
       if (c.status !== 'DRAFT') throw ApiError.conflict('Already reported')
       if (!c.beforePhotoUrl) throw ApiError.badRequest('Take the before photo (fibre ID visible) first')
+      if (!c.cutFiberLabel) throw ApiError.badRequest('Type the fibre ID of the cut fibre')
       return shape(await prisma.fiberCut.update({ where: { id }, data: { status: 'REPORTED', reportedAt: now() }, include: INCLUDE }))
     },
     async approve(actor, id) {
@@ -140,11 +148,20 @@ export function createFiberCutService({ now = () => new Date() } = {}) {
         await prisma.fiberCut.update({ where: { id }, data: { status: 'REJECTED', rejectReason: reason, decidedAt: now(), decidedById: actor.id }, include: INCLUDE }),
       )
     },
-    async close(actor, id, { afterNote }) {
+    async close(actor, id, { afterNote, repairFiberLabel, repairCoreCount }) {
       const c = await mine(actor, id)
       if (c.status !== 'APPROVED') throw ApiError.conflict('Only an approved cut can be closed')
       if (!c.afterPhotoUrl) throw ApiError.badRequest('Take the after photo (fibre ID visible) first')
-      return shape(await prisma.fiberCut.update({ where: { id }, data: { status: 'CLOSED', closedAt: now(), afterNote: afterNote?.trim() || null }, include: INCLUDE }))
+      const label = repairFiberLabel?.trim()
+      if (!label) throw ApiError.badRequest('Type the ID of the new fibre used for the repair')
+      if (!CORE_COUNTS.includes(repairCoreCount)) throw ApiError.badRequest(`New fibre cores must be one of ${CORE_COUNTS.join(', ')}`)
+      return shape(
+        await prisma.fiberCut.update({
+          where: { id },
+          data: { status: 'CLOSED', closedAt: now(), afterNote: afterNote?.trim() || null, repairFiberLabel: label, repairCoreCount },
+          include: INCLUDE,
+        }),
+      )
     },
   }
 }

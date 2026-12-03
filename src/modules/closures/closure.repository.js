@@ -49,7 +49,19 @@ async function fibersThrough(closureId) {
 }
 
 export const closureRepository = {
-  list: (where = {}) => prisma.closure.findMany({ where, orderBy: { code: 'asc' }, include: withDetail }),
+  // Only what listClosures returns: it used to load every splitter's outputs with their fibres and
+  // buildings and each closure's full building row, then drop them (audit, 1 Dec 2026).
+  list: (where = {}) =>
+    prisma.closure.findMany({
+      where,
+      orderBy: { code: 'asc' },
+      include: {
+        cables: withDetail.cables,
+        splitters: { select: { id: true, ratio: true } },
+        building: { select: { id: true, buildingName: true } },
+        _count: withDetail._count,
+      },
+    }),
   findById: (id) => prisma.closure.findUnique({ where: { id }, include: withDetail }),
   /** Who made a closure / splitter — for the creator-may-edit rule. */
   closureCreatorId: async (id) =>

@@ -355,8 +355,9 @@ export function createFiberService(deps) {
      * `{ search, limit }` slim rows for the editor's "Edit another". The
      * reader's scope is always the LAST condition, so no option can widen it.
      */
-    async listFibers(actor, { bbox, zoneId, search, limit } = {}) {
+    async listFibers(actor, { bbox, zoneId, search, limit, view } = {}) {
       const scope = zoneScope(actor)
+      if (view === 'list') return fiberRepository.listSummary(scope)
       if (search !== undefined) return fiberRepository.search(search, limit, scope)
       const filter = bbox
         ? { minLat: { lte: bbox.north }, maxLat: { gte: bbox.south }, minLng: { lte: bbox.east }, maxLng: { gte: bbox.west } }

@@ -31,6 +31,7 @@ const fields = {
   routeName: z.string().trim().max(200).optional(),
   coreCount: z.number().int().optional(),
   details: z.string().trim().max(1000).nullish(),
+  cutFiberLabel: z.string().trim().max(100).nullish(),
 }
 
 fiberCutRoutes.get('/', validateQuery(z.object({ status: z.enum(['DRAFT', 'REPORTED', 'APPROVED', 'REJECTED', 'CLOSED']).optional() })), wrap((req) => service.list(req.user, req.validatedQuery)))
@@ -47,4 +48,10 @@ fiberCutRoutes.post(
   audit('FiberCut', 'Reject'),
   wrap((req) => service.reject(req.user, req.params.id, req.body)),
 )
-fiberCutRoutes.post('/:id/close', validateBody(z.object({ afterNote: z.string().trim().max(1000).optional() })), audit('FiberCut', 'Close'), wrap((req) => service.close(req.user, req.params.id, req.body)))
+fiberCutRoutes.post('/:id/close', validateBody(
+    z.object({
+      afterNote: z.string().trim().max(1000).optional(),
+      repairFiberLabel: z.string().trim().max(100).optional(),
+      repairCoreCount: z.number().int().optional(),
+    }),
+  ), audit('FiberCut', 'Close'), wrap((req) => service.close(req.user, req.params.id, req.body)))

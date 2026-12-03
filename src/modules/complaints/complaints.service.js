@@ -12,7 +12,8 @@ const SYNC_ID = 'synnefo'
  * same 404 its building gives. A role the rule allows nothing gets an empty list, not a 403.
  *
  * Remarks come from the source (Synnefo) when the complaint page opens: cached `remarksTtlMs`,
- * one in-flight fetch per complaint. The page waits at most `remarksDeadlineMs`; past that it
+ * one in-flight fetch per complaint. The page waits at most `remarksDeadlineMs` (300 ms — it was
+ * 4 s, and a two-page Synnefo scrape behind the poller made pages take 2.4 s; audit 1 Dec 2026); past that it
  * gets the stored remarks with `remarksRefreshing: true` while the fetch finishes in the
  * background and stores its answer (the app asks again shortly). A failed fetch →
  * `remarksStale: true`.
@@ -24,7 +25,7 @@ export function createComplaintsService({
   getSource,
   now = Date.now,
   remarksTtlMs = 5 * 60_000,
-  remarksDeadlineMs = 4_000,
+  remarksDeadlineMs = 300,
 }) {
   /** Buildings (with customers) this actor may read — always an explicit id list. */
   async function scopedBuildings(actor) {
@@ -165,8 +166,9 @@ export function createComplaintsService({
       if (!source?.enabled) return false
       const result = await source.remarks(c.externalNo)
       if (!result?.found) return false
-      await repo.replaceRemarks(c.id, result.remarks, new Date(now()))
-      return true
+      const at = new Date(now())
+      await repo.replaceRemarks(c.id, result.remarks, at)
+      return { remarks: result.remarks, at }
     })().finally(() => inflight.delete(c.id))
     work.catch(() => {}) // a background failure only means the stored remarks stay
     inflight.set(c.id, work)
@@ -187,18 +189,19 @@ export function createComplaintsService({
   async function getComplaint(id, actor) {
     let c = await repo.findDetail(id)
     if (!c) throw ApiError.notFound('Complaint not found')
-    // The building owns the read rule: out of scope → the same 404 it gives.
-    await buildingService.getBuilding(c.customer.buildingId, actor).catch((err) => {
-      if (err?.statusCode === 404 || err?.status === 404) throw ApiError.notFound('Complaint not found')
-      throw err
-    })
+    // The building owns the read rule: out of scope → the same 404 it gives. Checked on the
+    // building fields the complaint already carries — it used to load the whole building
+    // (photos, boundary, OLT…) just to throw it away (audit, 1 Dec 2026).
+    const canRead = await buildingService.readScope(actor)
+    if (!canRead(c.customer.building)) throw ApiError.notFound('Complaint not found')
 
     let remarksStale = false
     let remarksRefreshing = false
     const fresh = c.remarksFetchedAt && now() - c.remarksFetchedAt.getTime() < remarksTtlMs
     if (!fresh && getSource()?.enabled) {
       const outcome = await waitAtMost(refreshRemarks(c), remarksDeadlineMs)
-      if (outcome.done && outcome.ok) c = (await repo.findDetail(id)) ?? c
+      // Fresh remarks in time: use them as they are, no second read of the whole complaint.
+      if (outcome.done && outcome.ok) c = { ...c, remarksFetchedAt: outcome.ok.at, remarks: outcome.ok.remarks }
       else if (outcome.done) remarksStale = true
       else remarksRefreshing = true
     }
@@ -207,7 +210,7 @@ export function createComplaintsService({
     return {
       ...fields,
       customer: { id: customer.id, name: customer.name, username: customer.username, mobile: customer.mobile, connState: customer.connState, connCheckedAt: customer.connCheckedAt },
-      building: customer.building,
+      building: (({ id, buildingName, latitude, longitude, zone }) => ({ id, buildingName, latitude, longitude, zone }))(customer.building),
       wing: customer.wing ?? null,
       events: events.map(({ notifiedAt, complaintId, ...e }) => e),
       remarks: remarks.map(({ kind, text, by, at }) => ({ kind, text, by, at })),
@@ -220,5 +223,12 @@ export function createComplaintsService({
     return (await repo.getSyncState(SYNC_ID)) ?? { id: SYNC_ID, state: 'NEVER' }
   }
 
-  return { listComplaints, getComplaint, syncStatus }
+  /** The tab badge: open complaints (pending + waiting) in scope — one count, every minute per user. */
+  async function openCount(actor) {
+    const ids = (await scopedBuildings(actor)).map((b) => b.id)
+    if (!ids.length) return { open: 0 }
+    return { open: await repo.count({ customer: { buildingId: { in: ids } }, status: { in: OPEN_STATUSES } }) }
+  }
+
+  return { listComplaints, getComplaint, syncStatus, openCount }
 }

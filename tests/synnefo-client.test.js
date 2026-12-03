@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { createSynnefoClient, getSynnefoClient, setSynnefoClientForTests } from '../src/lib/synnefo/client.js'
+import { createRequestQueue, createSynnefoClient, getSynnefoClient, setSynnefoClientForTests } from '../src/lib/synnefo/client.js'
 import { SynnefoLayoutError, SynnefoLoginError, SynnefoRequestError } from '../src/lib/synnefo/errors.js'
 
 const fx = (n) => readFileSync(new URL(`./fixtures/synnefo/${n}`, import.meta.url), 'utf8')
@@ -253,5 +253,66 @@ describe('synnefo client — complaints', () => {
       res(fx('grid-page1.html')), // /NOT-COMPLAINTS: a customer grid, not complaints
     ])
     await expect(client.fetchComplaintPage({ page: 1 })).rejects.toBeInstanceOf(SynnefoLayoutError)
+  })
+})
+
+describe('synnefo client — enquiries (2 Dec 2026)', () => {
+  const H = ['Sr.no', 'Inquiry No.', 'Customer Name', 'Mobile No', 'Zone', 'Comment', 'Current status', 'Sub Category', 'Created On']
+  const grid = (no = 'ENQ-1') =>
+    `<div id="crminquiry-grid"><div class="summary">Displaying 1-1 of 1 result.</div><table><thead><tr>${H.map((h) => `<th>${h}</th>`).join('')}</tr></thead>` +
+    `<tbody><tr>${['1', no, 'A', '9', 'Z', 'x: 02-12-2026 10:00:00', 'New Inquiry', '--', '02-12-2026 09:00:00'].map((c) => `<td>${c}</td>`).join('')}</tr></tbody></table></div>`
+
+  it('finds "Enquiry Management" on the dashboard and asks one stage, one page', async () => {
+    const { client, calls } = make([...loginSeq(), res(grid()), res(grid('ENQ-2'))])
+    const page = await client.fetchEnquiryPage({ stage: 14, page: 3 })
+    expect(page.rows.map((r) => r.externalNo)).toEqual(['ENQ-2'])
+    const last = calls.at(-1).url
+    expect(last.startsWith(`${BASE}/ENQ-ALL?`)).toBe(true)
+    expect(last).toContain('Crminquiry%5Bcurrent_status%5D=14')
+    expect(last).toContain('Crminquiry_page=3')
+  })
+  it('only the open stages may be asked for', async () => {
+    const { client, calls } = make([])
+    await expect(client.fetchEnquiryPage({ stage: 13, page: 1 })).rejects.toBeInstanceOf(TypeError)
+    expect(calls).toHaveLength(0)
+  })
+  it('an expired session logs in again once', async () => {
+    const { client } = make([...loginSeq(), res(grid()), res(fx('login.html')), ...loginSeq(), res(grid()), res(grid('ENQ-9'))]) // re-login also re-finds the grid
+    expect((await client.fetchEnquiryPage({ stage: 0, page: 1 })).rows[0].externalNo).toBe('ENQ-9')
+  })
+})
+
+describe('synnefo client — faster complaint pages (audit, 1 Dec 2026)', () => {
+  const complaintsDiscovery = () => [res(fx('complaints-grid.html'))]
+
+  it('remarks of a complaint already seen in a grid page this session: one request (its own page)', async () => {
+    const { client, calls } = make([...loginSeq(), ...complaintsDiscovery(), res(fx('complaints-grid.html')), res(fx('complaint-view.html'))])
+    await client.fetchComplaintPage({ page: 1 }) // the poller reads the grid, links are remembered
+    const before = calls.length
+    const r = await client.fetchComplaintRemarks('COMP26102600000001')
+    expect(r.found).toBe(true)
+    expect(calls.length - before).toBe(1)
+    expect(calls.at(-1).url).toBe(`${BASE}/VIEW-COMP26102600000001`)
+  })
+
+  it('the request queue: urgent tasks go before waiting normal ones, one at a time, with the gap', async () => {
+    const t = { now: 0 }
+    const waits = []
+    const q = createRequestQueue({ minGapMs: 500, now: () => t.now, sleep: async (ms) => { waits.push(ms); t.now += ms } })
+    let release
+    const hold = new Promise((r) => (release = r))
+    const order = []
+    const a = q.run(async () => { order.push('A'); await hold })
+    const b = q.run(async () => order.push('B'))
+    const c = q.run(async () => order.push('urgent'), { urgent: true })
+    release()
+    await Promise.all([a, b, c])
+    expect(order).toEqual(['A', 'urgent', 'B'])
+    expect(waits.every((w) => w <= 500)).toBe(true)
+  })
+  it('the request queue: a failing task does not stop the next', async () => {
+    const q = createRequestQueue({ minGapMs: 0 })
+    await expect(q.run(async () => { throw new Error('boom') })).rejects.toThrow('boom')
+    expect(await q.run(async () => 7)).toBe(7)
   })
 })

@@ -11,6 +11,7 @@
  * complaint-number link of a row it has just parsed — an allow-list, never a
  * deny-list.
  */
+import { parseEnquiryGrid } from './enquiries-parse.js'
 import { env } from '../../config/env.js'
 import { SynnefoLayoutError, SynnefoLoginError, SynnefoRequestError } from './errors.js'
 import { parseComplaintGrid, parseComplaintRemarks } from './complaints-parse.js'
@@ -35,6 +36,14 @@ const COMPLAINT_FILTERS = {
   username: 'username',
 }
 /** Synnefo's status codes in the complaint filter. */
+/**
+ * Enquiry stages shown in the app (owner, 2 Dec 2026: not completed, no dead ends): New Inquiry,
+ * Feasibility - Yes, Feasibility - Sales Follow Up, CAF Details filled, EKYC Verified, Manual KYC
+ * Done, Plan Assigned, Payment Pending, Payment Received, Deactive User Created, Inventory Assigned.
+ * Hidden: 13 User Activated, 1 Feasibility - No, 3 Force Closed, 4 Customer Refused.
+ */
+export const ENQUIRY_OPEN_STAGES = [0, 2, 14, 5, 6, 7, 8, 9, 10, 11, 12]
+
 export const COMPLAINT_STATUS_CODE = { PENDING: '1', RESOLVED: '2', CLOSED: '3', WAITING_CUSTOMER: '4' }
 const COMPLAINT_SORTS = { modified: 'modified_on.desc', raised: 'complaint_date.desc' }
 
@@ -46,6 +55,44 @@ const realSleep = (ms) => new Promise((r) => setTimeout(r, ms))
  * @param {{ baseUrl?: string, username?: string, password?: string, fetchImpl?: typeof fetch,
  *   minGapMs?: number, timeoutMs?: number, sleep?: (ms: number) => Promise<void>, now?: () => number }} opts
  */
+/**
+ * One Synnefo request at a time, `minGapMs` between starts (Synnefo is a shared billing admin).
+ * Two lanes: `urgent` tasks (a person is waiting — a complaint page) go before waiting normal
+ * ones (poller, customer fetch, enquiry sync); the running task is never interrupted.
+ */
+export function createRequestQueue({ minGapMs = 500, sleep = realSleep, now = Date.now } = {}) {
+  const lanes = { urgent: [], normal: [] }
+  let busy = false
+  let lastStart = null
+  async function pump() {
+    if (busy) return
+    const next = lanes.urgent.shift() ?? lanes.normal.shift()
+    if (!next) return
+    busy = true
+    try {
+      if (lastStart != null) {
+        const wait = minGapMs - (now() - lastStart)
+        if (wait > 0) await sleep(wait)
+      }
+      lastStart = now()
+      next.resolve(await next.task())
+    } catch (err) {
+      next.reject(err)
+    } finally {
+      busy = false
+      void pump()
+    }
+  }
+  return {
+    run(task, { urgent = false } = {}) {
+      return new Promise((resolve, reject) => {
+        lanes[urgent ? 'urgent' : 'normal'].push({ task, resolve, reject })
+        void pump()
+      })
+    },
+  }
+}
+
 export function createSynnefoClient({
   baseUrl, username, password, fetchImpl = fetch, minGapMs = 500, timeoutMs = 30000,
   sleep = realSleep, now = Date.now,
@@ -56,9 +103,13 @@ export function createSynnefoClient({
   let jar = new Map()
   let gridUrl = null
   let complaintGridUrl = null
+  let enquiryGridUrl = null
   let dashboard = null
-  let chain = Promise.resolve()
-  let lastStart = null
+  const queue = createRequestQueue({ minGapMs, sleep, now })
+  // Complaint number → its view link and the session it came from. Synnefo's links change with
+  // every session (checked live, 2 Dec 2026), so a link is only used in the session that made it.
+  const complaintLinks = new Map()
+  const MAX_LINKS = 5000
 
   function absorb(headers) {
     for (const line of headers.getSetCookie?.() ?? []) {
@@ -80,19 +131,7 @@ export function createSynnefoClient({
 
   const cookieHeader = () => [...jar].map(([k, v]) => `${k}=${v}`).join('; ')
 
-  // Runs `task` after every earlier request, `minGapMs` after the previous start.
-  function queued(task) {
-    const run = chain.then(async () => {
-      if (lastStart != null) {
-        const wait = minGapMs - (now() - lastStart)
-        if (wait > 0) await sleep(wait)
-      }
-      lastStart = now()
-      return task()
-    })
-    chain = run.catch(() => {})
-    return run
-  }
+  const queued = (task, urgent = false) => queue.run(task, { urgent })
 
   async function once(url, method, body) {
     const headers = { 'User-Agent': 'GazonCoverage/1.0' }
@@ -115,12 +154,12 @@ export function createSynnefoClient({
   }
 
   /** One request, following same-origin redirects (as GET) up to MAX_HOPS. */
-  async function request(url, method = 'GET', body) {
+  async function request(url, method = 'GET', body, { urgent = false } = {}) {
     let target = url
     let verb = method
     let payload = body
     for (let hop = 0; hop <= MAX_HOPS; hop++) {
-      const out = await queued(() => once(target, verb, payload))
+      const out = await queued(() => once(target, verb, payload), urgent)
       if (out.html != null) return out.html
       let next
       try {
@@ -172,6 +211,7 @@ export function createSynnefoClient({
     jar = new Map()
     gridUrl = null
     complaintGridUrl = null
+    enquiryGridUrl = null
     dashboard = null
   }
 
@@ -294,9 +334,15 @@ export function createSynnefoClient({
    */
   async function fetchComplaintPage(args = {}) {
     complaintPageUrl(`${base}/`, args) // validate before any request (or login): bad names throw TypeError
-    const html = await withComplaintSession(() => request(complaintPageUrl(complaintGridUrl, args)))
+    const html = await withComplaintSession(() => request(complaintPageUrl(complaintGridUrl, args), 'GET', undefined, { urgent: args.urgent === true }))
     const grid = parseComplaintGrid(html)
     if (!grid) throw new SynnefoLayoutError()
+    for (const row of grid.rows) {
+      if (!row['Complaint No'] || !row.viewHref) continue
+      complaintLinks.delete(row['Complaint No'])
+      complaintLinks.set(row['Complaint No'], { href: row.viewHref, epoch })
+      if (complaintLinks.size > MAX_LINKS) complaintLinks.delete(complaintLinks.keys().next().value)
+    }
     return grid
   }
 
@@ -308,17 +354,91 @@ export function createSynnefoClient({
   async function fetchComplaintRemarks(complaintNo) {
     const no = String(complaintNo ?? '')
     if (!/^COMP\d+$/.test(no)) throw new TypeError('Invalid complaint number')
-    const grid = await fetchComplaintPage({ filters: { complaintNo: no } })
+    // Someone is waiting on this page: its requests go before the poller's (urgent lane).
+    // Seen in a grid page this session → open its page directly: one request instead of two.
+    const known = complaintLinks.get(no)
+    if (known && known.epoch === epoch) {
+      const viewUrl = new URL(known.href, `${base}/`)
+      if (viewUrl.origin === new URL(base).origin) {
+        try {
+          const html = await request(viewUrl.toString(), 'GET', undefined, { urgent: true })
+          if (!isLoginPage(html)) {
+            const direct = parseComplaintRemarks(html, no)
+            if (direct.found) return direct
+          }
+        } catch (err) {
+          if (!(err instanceof SynnefoLayoutError)) throw err
+        }
+      }
+      complaintLinks.delete(no) // stale: search below
+    }
+    const grid = await fetchComplaintPage({ filters: { complaintNo: no }, urgent: true })
     const row = grid.rows.find((r) => r['Complaint No'] === no)
     if (!row) return { found: false, remarks: [] }
     if (!row.viewHref) return { found: true, remarks: [] }
     const viewUrl = new URL(row.viewHref, `${base}/`)
     if (viewUrl.origin !== new URL(base).origin) throw new SynnefoRequestError()
-    const html = await withComplaintSession(() => request(viewUrl.toString()))
+    const html = await withComplaintSession(() => request(viewUrl.toString(), 'GET', undefined, { urgent: true }))
     return parseComplaintRemarks(html, no)
   }
 
-  return { enabled, fetchZonePage, fetchComplaintPage, fetchComplaintRemarks, reset }
+  // ── Enquiries (2 Dec 2026, spec docs/superpowers/specs/2026-12-02-synnefo-enquiries-design.md) ──
+
+  /** The "Enquiry Management" page (its grid is `#crminquiry-grid`). */
+  async function discoverEnquiryGrid() {
+    for (const href of findLinks(dashboard ?? '', 'Enquiry Management')) {
+      const url = new URL(href, `${base}/`).toString()
+      if (new URL(url).origin !== new URL(base).origin) continue
+      let grid
+      try {
+        grid = parseEnquiryGrid(await request(url))
+      } catch (err) {
+        if (err instanceof SynnefoLayoutError) continue
+        throw err
+      }
+      if (grid) {
+        enquiryGridUrl = url
+        return
+      }
+    }
+    throw new SynnefoLayoutError()
+  }
+
+  /** Logged in, enquiry grid known; logs in again once if the session has expired. */
+  async function withEnquirySession(fn) {
+    if (!enabled) throw new SynnefoRequestError()
+    await ensureReady()
+    if (!enquiryGridUrl) await discoverEnquiryGrid()
+    const seen = epoch
+    const first = await fn()
+    if (!isLoginPage(first)) return first
+    if (epoch === seen) await establish()
+    else await ensureReady()
+    if (!enquiryGridUrl) await discoverEnquiryGrid()
+    const second = await fn()
+    if (isLoginPage(second)) throw new SynnefoLoginError()
+    return second
+  }
+
+  /**
+   * One page (25 rows) of the enquiry grid for ONE open stage. Only the stage and the page go
+   * into the URL; asking for a closed stage is a programming error (TypeError, no request).
+   */
+  async function fetchEnquiryPage({ stage, page = 1 } = {}) {
+    if (!ENQUIRY_OPEN_STAGES.includes(stage)) throw new TypeError('Not an open enquiry stage')
+    if (!Number.isInteger(page) || page < 1) throw new TypeError('Bad page')
+    const html = await withEnquirySession(() => {
+      const url = new URL(enquiryGridUrl)
+      url.searchParams.append('Crminquiry[current_status]', String(stage))
+      url.searchParams.append('Crminquiry_page', String(page))
+      return request(url.toString())
+    })
+    const grid = parseEnquiryGrid(html)
+    if (!grid) throw new SynnefoLayoutError()
+    return grid
+  }
+
+  return { enabled, fetchZonePage, fetchComplaintPage, fetchComplaintRemarks, fetchEnquiryPage, reset }
 }
 
 // One client for the process (it holds the session). Under NODE_ENV=test it is

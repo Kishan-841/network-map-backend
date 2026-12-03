@@ -86,6 +86,12 @@ describe('reporting a cut', () => {
     const p = await photo(IDS.tech, cut.id, 'BEFORE')
     expect(p.status).toBe(201)
     expect([...files.keys()].some((k) => k.startsWith(`fibre-cuts/${cut.id}/`))).toBe(true)
+    // ...and the cut fibre's ID as printed on the cable (owner, 3 Dec 2026).
+    const noId = await post(IDS.tech, `/${cut.id}/report`)
+    expect(noId.status).toBe(400)
+    expect(noId.body.error.message).toMatch(/fibre ID/i)
+    const withId = await request(app).patch(`/api/v1/fibre-cuts/${cut.id}`).set(...as(IDS.tech)).send({ cutFiberLabel: '  F-ABC-0042 ', details: 'Cores 3 and 4 cut' })
+    expect(withId.body.data).toMatchObject({ cutFiberLabel: 'F-ABC-0042', details: 'Cores 3 and 4 cut' })
     const rep = await post(IDS.tech, `/${cut.id}/report`)
     expect(rep.body.data).toMatchObject({ status: 'REPORTED' })
     expect(rep.body.data.beforePhotoUrl).toContain('?signed')
@@ -107,10 +113,15 @@ describe('approval, after photo, close', () => {
     expect(ok.body.data).toMatchObject({ status: 'APPROVED', decidedBy: { id: IDS.admin } })
   })
   it('after approval: the after photo, then close (needs it)', async () => {
-    expect((await post(IDS.tech, `/${cut.id}/close`, {})).status).toBe(400)
+    const fix = { repairFiberLabel: 'F-NEW-0007', repairCoreCount: 12 }
+    expect((await post(IDS.tech, `/${cut.id}/close`, fix)).status).toBe(400)
     expect((await photo(IDS.tech, cut.id, 'AFTER')).status).toBe(201)
-    const done = await post(IDS.tech, `/${cut.id}/close`, { afterNote: 'Spliced 4 cores' })
-    expect(done.body.data).toMatchObject({ status: 'CLOSED', afterNote: 'Spliced 4 cores' })
+    // The new fibre used for the repair (owner, 3 Dec 2026): its ID and cores are required.
+    expect((await post(IDS.tech, `/${cut.id}/close`, { repairCoreCount: 12 })).status).toBe(400)
+    expect((await post(IDS.tech, `/${cut.id}/close`, { repairFiberLabel: 'F-NEW-0007' })).status).toBe(400)
+    expect((await post(IDS.tech, `/${cut.id}/close`, { ...fix, repairCoreCount: 10 })).status).toBe(400)
+    const done = await post(IDS.tech, `/${cut.id}/close`, { ...fix, afterNote: 'Spliced 4 cores' })
+    expect(done.body.data).toMatchObject({ status: 'CLOSED', afterNote: 'Spliced 4 cores', repairFiberLabel: 'F-NEW-0007', repairCoreCount: 12 })
     expect((await photo(IDS.tech, cut.id, 'AFTER')).status).toBe(409)
   })
   it('lists: technician own, area head team, admin all', async () => {
