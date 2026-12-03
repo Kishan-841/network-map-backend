@@ -549,6 +549,17 @@ export function createCustomerService({
 
   // ── Every customer the actor may see (spec 2026-10-21) ──
 
+  /**
+   * Put a customer under a building (spec 2026-12-03): the actor must read the customer AND the building (else 404, like a read).
+   * A wing belongs to the old building, so it is cleared. The nightly pull never changes a building once set.
+   */
+  async function assignBuilding(id, { buildingId }, actor) {
+    await readableCustomer(id, actor)
+    const [building, canRead] = await Promise.all([customerRepository.findBuildingForScope(buildingId), buildingService.readScope(actor)])
+    if (!building || !canRead(building)) throw ApiError.notFound('Building not found')
+    return customerRepository.update(id, { buildingId: building.id, wingId: null })
+  }
+
   /** The list filters that narrow the scope itself (never widen it). */
   const scopeFilter = (query) => ({ zoneId: query.zoneId, buildingId: query.buildingId, noBuilding: query.noBuilding === 'true' })
 
@@ -705,6 +716,7 @@ export function createCustomerService({
     getCustomerConnection,
     getCustomerComplaints,
     createCustomer,
+    assignBuilding,
     updateCustomer,
     deleteCustomer,
     lookupBuildings,

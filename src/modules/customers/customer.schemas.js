@@ -155,6 +155,11 @@ export const importCustomersSchema = z.object({
   dryRun: z.boolean().optional(),
 })
 
+/** PATCH /customers/:id/building — put a customer under one of our buildings (spec 2026-12-03). */
+export const assignBuildingSchema = z.object({
+  buildingId: z.string().trim().min(1).max(100),
+})
+
 /** POST /customers/refresh — fresh status for the rows on screen (spec 2026-10-21-customers-refresh §2). */
 export const refreshCustomersSchema = z.object({
   ids: z.array(z.string().min(1)).min(1).max(REFRESH_MAX_IDS),

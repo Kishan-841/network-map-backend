@@ -27,6 +27,13 @@ export const customerRepository = {
       },
     }),
 
+  /** A building's read-rule fields only (for "put this customer under it"). */
+  findBuildingForScope: (id) =>
+    prisma.building.findUnique({
+      where: { id },
+      select: { id: true, buildingName: true, zoneId: true, createdById: true, source: true, permissionApproval: true },
+    }),
+
   /** The building's located wings, for the wing picker and the list's grouping. */
   listWings: (buildingId) =>
     prisma.buildingWing.findMany({

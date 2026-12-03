@@ -131,6 +131,15 @@ export const customerController = {
     }
   },
 
+  async assignBuilding(req, res, next) {
+    try {
+      const data = await customerService.assignBuilding(req.params.id, req.body, req.user)
+      res.json({ success: true, data })
+    } catch (err) {
+      next(err)
+    }
+  },
+
   async update(req, res, next) {
     try {
       const customer = await customerService.updateCustomer(req.params.id, req.body)

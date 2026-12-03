@@ -7,6 +7,8 @@ import { getOpticalLookup } from './modules/customers/optical-lookup.js'
 import { customerRepository } from './modules/customers/customer.repository.js'
 import { getSynnefoClient } from './lib/synnefo/client.js'
 import { syncQueue } from './modules/customer-sync/customer-sync.runtime.js'
+import { customerSyncService } from './modules/customer-sync/customer-sync.service.js'
+import { createNightlySchedule } from './modules/customer-sync/customer-sync.schedule.js'
 import { createComplaintPoller } from './modules/complaints/complaint-poller.js'
 import { complaintsRepository } from './modules/complaints/complaints.repository.js'
 import { createSynnefoComplaintSource } from './lib/complaints/synnefo-source.js'
@@ -29,16 +31,23 @@ if (optical.enabled && process.env.NODE_ENV !== 'test' && env.olt.sync !== false
   console.log('OLT status refresh: on (30/min)')
 }
 
-// Zone fetch from the billing admin: one run at a time. Runs left RUNNING by a
-// dead process are failed first. Never in createApp(), so tests don't start it.
+// Every Active customer from the billing admin (spec 2026-12-03): one run at a time; runs left RUNNING by a dead
+// process are failed first. Nightly at 03:00 IST, after the 01:30 backup; CUSTOMER_SYNC=off disables the nightly run
+// (set it in a local .env — a dev pull deletes every customer the test Synnefo login doesn't list).
+// Never in createApp(), so tests don't start it.
 let syncStarted = false
+let nightlyPull = null
 if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test') {
   syncStarted = true
   syncQueue
     .recoverOnBoot()
     .then(() => syncQueue.kick())
     .catch((err) => console.error('Synnefo queue recovery failed:', err?.message))
-  console.log('Synnefo customer fetch: on')
+  if (process.env.CUSTOMER_SYNC !== 'off') {
+    nightlyPull = createNightlySchedule({ startRun: () => customerSyncService.start(null) })
+    nightlyPull.start()
+  }
+  console.log(`Synnefo customer pull: on${nightlyPull ? ' (nightly 03:00 IST)' : ' (Fetch now only — CUSTOMER_SYNC=off)'}`)
 }
 
 // Complaints from Synnefo: poll the change feed every minute (one ~2 s page),
@@ -103,6 +112,7 @@ async function shutdown(signal) {
   complaintPoller?.stop()
   enquirySync?.stop()
   if (selfieTimer) clearInterval(selfieTimer)
+  nightlyPull?.stop()
   if (syncStarted) syncQueue.stop()
   server.close(async () => {
     await prisma.$disconnect()

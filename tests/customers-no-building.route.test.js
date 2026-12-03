@@ -128,3 +128,32 @@ describe('complaints follow the customer', () => {
     expect(agent.body.data.open).toBe(0)
   })
 })
+
+describe('PATCH /customers/:id/building — put a customer under a building', () => {
+  const put = (id, buildingId, who) => request(app).patch(`/api/v1/customers/${id}/building`).set(who).send({ buildingId })
+
+  it('roles outside the six are refused', async () => {
+    expect((await put(c.lessA.id, inA.id, AGENT)).status).toBe(403)
+  })
+
+  it('a body without a building id is a 400', async () => {
+    expect((await request(app).patch(`/api/v1/customers/${c.lessA.id}/building`).set(SV).send({})).status).toBe(400)
+  })
+
+  it('a customer the actor cannot see → 404; a building they cannot see → 404', async () => {
+    expect((await put(c.lessB.id, inA.id, SV)).status).toBe(404)
+    const inB = await prisma.building.create({
+      data: { buildingName: `${S} B Tower`, formattedAddress: 'x', latitude: 18.5, longitude: 73.8, zoneId: zB.id, createdById: IDS.admin },
+    })
+    expect((await put(c.lessA.id, inB.id, SV)).status).toBe(404)
+    await prisma.building.delete({ where: { id: inB.id } })
+  })
+
+  it('sets the building (wing cleared) and the customer then reads under it', async () => {
+    const res = await put(c.lessA.id, inA.id, SV)
+    expect(res.status).toBe(200)
+    expect(res.body.data).toMatchObject({ id: c.lessA.id, buildingId: inA.id, wingId: null })
+    const row = (await list(SV, { buildingId: inA.id })).body.data.rows.find((r) => r.id === c.lessA.id)
+    expect(row.building).toMatchObject({ id: inA.id })
+  })
+})

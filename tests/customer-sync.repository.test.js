@@ -28,7 +28,8 @@ const cust = (n, extra = {}) =>
 describe('customerSyncRepository', () => {
   it('has every method the service, job and queue fakes use', () => {
     for (const m of ['createRun', 'findOpenRun', 'nextQueued', 'updateRun', 'findRun', 'listRuns',
-      'failRunning', 'failQueued', 'zonePicker', 'lastRunsByZone', 'listUsernames', 'listActiveInZone', 'listBuildingsForLookup']) {
+      'failRunning', 'failQueued', 'listBuildingsForLookup', 'listCustomersForSync', 'createCustomers', 'updateCustomers',
+      'setBuildingsIfNone', 'listForDelete', 'deleteCustomers']) {
       expect(typeof repo[m], m).toBe('function')
     }
   })
@@ -77,53 +78,5 @@ describe('customerSyncRepository', () => {
     expect(mine).toBeTruthy()
     expect('report' in mine).toBe(false)
     expect((await repo.findRun(run.id)).report).toEqual({ a: 1 })
-  })
-
-  it('listActiveInZone excludes Deactive and other zones, keeps null/Active', async () => {
-    const z = `${S}-LiveZone`
-    const a = await cust('1', { networkZone: z, status: 'Active', username: `${S}-u1` })
-    const b = await cust('2', { networkZone: z, status: null, username: `${S}-u2` })
-    await cust('3', { networkZone: z, status: 'Deactive', username: `${S}-u3` })
-    await cust('4', { networkZone: `${S}-other`, status: 'Active', username: `${S}-u4` })
-    const rows = await repo.listActiveInZone(z.toLowerCase())
-    expect(rows.map((r) => r.id).sort()).toEqual([a.id, b.id].sort())
-    expect(rows[0].building.buildingName).toBe(building.buildingName)
-    const found = await repo.listUsernames([`${S}-u1`, `${S}-nope`])
-    expect(found).toHaveLength(1)
-    expect(found[0].buildingId).toBe(building.id)
-  })
-
-  it('zonePicker merges Zone names and customer zones by folded name, keeping the Zone spelling', async () => {
-    await cust('5', { networkZone: `${S.toUpperCase()}-zone`.replace('-', ' ') })
-    await cust('6', { networkZone: `${S}-onlycustomer` })
-    await cust('7', { networkZone: '   ' })
-    const picker = await repo.zonePicker()
-    const ours = picker.find((p) => p.name === `${S} Zone`)
-    expect(ours).toMatchObject({ buildingCount: 1, customerCount: 1 })
-    const fold = (v) => v.toLowerCase().replace(/[^a-z0-9]/g, '')
-    expect(picker.filter((p) => fold(p.name) === fold(`${S} Zone`))).toHaveLength(1)
-    const only = picker.find((p) => p.name === `${S}-onlycustomer`)
-    expect(only).toMatchObject({ buildingCount: 0, customerCount: 1 })
-    expect(picker.some((p) => p.name.trim() === '')).toBe(false)
-    const idx = (n) => picker.findIndex((p) => p.name === n)
-    const seeded = [`${S} Zone`, `${S}-onlycustomer`]
-    const order = seeded.map(idx)
-    expect(order.every((i) => i >= 0)).toBe(true)
-    const expected = [...seeded].sort((x, y) => x.toLowerCase().localeCompare(y.toLowerCase()))
-    expect(seeded.slice().sort((x, y) => idx(x) - idx(y))).toEqual(expected)
-  })
-
-  it('lastRunsByZone keeps the latest finished run per folded zone', async () => {
-    const z = `${S} Last-Zone`
-    const old = await repo.createRun({ zoneName: z, dryRun: false, startedById: USER })
-    await repo.updateRun(old.id, { status: 'DONE', finishedAt: new Date(Date.now() - 60000) })
-    const fresh = await repo.createRun({ zoneName: z.toUpperCase(), dryRun: true, startedById: USER })
-    await repo.updateRun(fresh.id, { status: 'FAILED', finishedAt: new Date() })
-    const queued = await repo.createRun({ zoneName: z, dryRun: false, startedById: USER })
-    const map = await repo.lastRunsByZone()
-    expect(map).toBeInstanceOf(Map)
-    const key = z.toLowerCase().replace(/[^a-z0-9]/g, '')
-    expect(map.get(key).id).toBe(fresh.id)
-    await repo.updateRun(queued.id, { status: 'DONE' })
   })
 })
