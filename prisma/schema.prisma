@@ -920,13 +920,15 @@ model BuildingContact {
 /// A set Username is the customer's global identity (spec: re-upload dedupe).
 model Customer {
   id               String        @id @default(cuid())
-  buildingId       String
-  building         Building      @relation(fields: [buildingId], references: [id], onDelete: Cascade)
+  /// Null = Synnefo's building isn't one of ours (spec 2026-12-03); staff can put it under one.
+  buildingId       String?
+  building         Building?     @relation(fields: [buildingId], references: [id], onDelete: SetNull)
   wingId           String?
   wing             BuildingWing? @relation(fields: [wingId], references: [id], onDelete: SetNull)
   ponNumber        String?
   olt              String?
-  username         String?
+  /// The identity: Synnefo's username, one row each.
+  username         String?       @unique
   name             String
   address          String?
   /// Normalised: digits only, the 91 / leading 0 the sheet writes is dropped.
@@ -963,7 +965,6 @@ model Customer {
   @@index([buildingId])
   @@index([mobile])
   @@index([wingId])
-  @@index([username])
   @@index([connState])
   @@index([connCheckedAt])
   @@index([planExpiresAt])
