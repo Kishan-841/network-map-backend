@@ -120,6 +120,12 @@ describe('filling it in', () => {
     expect((await request(app).delete(`/api/v1/pop-maintenance/${report.id}/photos/${one.id}`).set(...as(IDS.tech))).status).toBe(200)
     expect((await photo(IDS.tech, report.id, 'RACK', 'BEFORE')).status).toBe(201)
   })
+  it('the list counts slots with a photo (out of 14), not photos — extras are not more progress', async () => {
+    const list = await request(app).get('/api/v1/pop-maintenance').query({ popId: report.popId }).set(...as(IDS.admin))
+    const row = list.body.data.rows.find((x) => x.id === report.id)
+    expect(row._count.photos).toBe(4) // rack before ×3, rack after ×1
+    expect(row.slotsDone).toBe(2)
+  })
   it('bad item / phase / file are refused', async () => {
     expect((await photo(IDS.tech, report.id, 'TOASTER', 'BEFORE')).status).toBe(400)
     expect((await photo(IDS.tech, report.id, 'RACK', 'DURING')).status).toBe(400)

@@ -107,7 +107,14 @@ export function createPopMaintenanceService({ now = () => new Date() } = {}) {
         orderBy: [{ month: 'desc' }, { updatedAt: 'desc' }],
         take: 500,
       })
-      return { rows }
+      // Slots (item × phase) with at least one photo, out of 14 — up to 3 photos per slot since
+      // 3 Dec 2026, so _count.photos alone would read as more than done. One grouped query.
+      const slots = rows.length
+        ? await prisma.popMaintenancePhoto.groupBy({ by: ['maintenanceId', 'item', 'phase'], where: { maintenanceId: { in: rows.map((r) => r.id) } } })
+        : []
+      const done = new Map()
+      for (const g of slots) done.set(g.maintenanceId, (done.get(g.maintenanceId) ?? 0) + 1)
+      return { rows: rows.map((r) => ({ ...r, slotsDone: done.get(r.id) ?? 0 })) }
     },
 
     async get(actor, id) {
