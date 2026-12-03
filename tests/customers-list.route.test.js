@@ -179,7 +179,7 @@ describe('GET /customers/list — rows and facets', () => {
     expect(Object.keys(row).sort()).toEqual(
       [
         'id', 'name', 'username', 'mobile', 'email', 'operator', 'networkZone', 'planName', 'planAmount',
-        'planExpiresAt', 'status', 'autoRenewal', 'ponNumber', 'olt', 'building', 'wing', 'zone', 'connState',
+        'planExpiresAt', 'status', 'autoRenewal', 'ponNumber', 'olt', 'building', 'synnefoBuilding', 'wing', 'zone', 'connState',
         'connRxDbm', 'connRxQuality', 'connOlt', 'connPon', 'connOnu', 'connLastSeen', 'connWeak', 'connCheckedAt',
         'oltReachable',
       ].sort(),

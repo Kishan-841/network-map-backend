@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import request from 'supertest'
 import jwt from 'jsonwebtoken'
 import { createApp } from '../src/app.js'
 import { env } from '../src/config/env.js'
 import { prisma } from '../src/lib/prisma.js'
+import { customerRepository } from '../src/modules/customers/customer.repository.js'
 
 // Building-less customers (spec 2026-12-03-synnefo-all-customers): seen through their Synnefo zone name
 // (folded: case / spaces / punctuation) by zone-scoped roles; everyone else as before. Complaints follow the customer.
@@ -155,5 +156,17 @@ describe('PATCH /customers/:id/building — put a customer under a building', ()
     expect(res.body.data).toMatchObject({ id: c.lessA.id, buildingId: inA.id, wingId: null })
     const row = (await list(SV, { buildingId: inA.id })).body.data.rows.find((r) => r.id === c.lessA.id)
     expect(row.building).toMatchObject({ id: inA.id })
+  })
+
+  // Final review #6: the scoped-buildings list is kept 30 s in the server (0 in tests). A building that had no customer
+  // isn't in it, so the customer just put there would vanish from every list until it expired.
+  it('forgets the kept scoped-buildings list, so the customer shows at once', async () => {
+    const spy = vi.spyOn(customerRepository.listBuildingsWithCustomers, 'invalidate')
+    try {
+      expect((await put(c.lessA.id, inA.id, SV)).status).toBe(200)
+      expect(spy).toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

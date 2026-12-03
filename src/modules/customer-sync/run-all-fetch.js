@@ -188,6 +188,7 @@ export async function runAllFetch({
       breakdown.deleted = await repo.deleteCustomers(goneIds)
     }
 
+    repo.forgetScopeCache?.()
     const skippedCount = breakdown.noUsername + breakdown.duplicate
     await repo.updateRun(run.id, {
       status: 'DONE',

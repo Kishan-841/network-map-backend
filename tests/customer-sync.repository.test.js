@@ -28,7 +28,7 @@ const cust = (n, extra = {}) =>
 describe('customerSyncRepository', () => {
   it('has every method the service, job and queue fakes use', () => {
     for (const m of ['createRun', 'findOpenRun', 'nextQueued', 'updateRun', 'findRun', 'listRuns',
-      'failRunning', 'failQueued', 'failLegacyQueued', 'listBuildingsForLookup', 'listCustomersForSync', 'createCustomers', 'updateCustomers',
+      'failRunning', 'failQueued', 'failLegacyQueued', 'forgetScopeCache', 'listBuildingsForLookup', 'listCustomersForSync', 'createCustomers', 'updateCustomers',
       'setBuildingsIfNone', 'listForDelete', 'deleteCustomers']) {
       expect(typeof repo[m], m).toBe('function')
     }

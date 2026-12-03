@@ -4,6 +4,16 @@ import { NO_CONNECTION } from '../../lib/olt-optical.js'
 
 const SCOPE_CACHE_MS = Number(process.env.SCOPE_CACHE_MS ?? 30_000)
 
+/**
+ * After a write that can change which buildings have customers, forget the 30-s scoped-buildings list (final review
+ * #6): a customer put under a building that had none would otherwise vanish from every list until it expired.
+ */
+async function forgetScopeAfter(write) {
+  const out = await write
+  customerRepository.listBuildingsWithCustomers.invalidate()
+  return out
+}
+
 export const customerRepository = {
   listByBuilding: (buildingId) =>
     prisma.customer.findMany({
@@ -50,9 +60,13 @@ export const customerRepository = {
   findByBuildingAndMobile: (buildingId, mobile) =>
     prisma.customer.findFirst({ where: { buildingId, mobile } }),
 
-  create: (data) => prisma.customer.create({ data }),
+  create: (data) => forgetScopeAfter(prisma.customer.create({ data })),
 
-  update: (id, data) => prisma.customer.update({ where: { id }, data }),
+  // Only a building change alters which buildings have customers (status refreshes write here all day).
+  update: (id, data) => {
+    const write = prisma.customer.update({ where: { id }, data })
+    return 'buildingId' in data ? forgetScopeAfter(write) : write
+  },
 
   /** entries: [{ id, snapshot }] — one transaction, stamps connCheckedAt. */
   saveConnectionSnapshots: (entries) => {
@@ -98,7 +112,10 @@ export const customerRepository = {
     return count
   },
 
-  remove: (id) => prisma.customer.delete({ where: { id } }),
+  remove: (id) => forgetScopeAfter(prisma.customer.delete({ where: { id } })),
+
+  /** Forget the kept scoped-buildings list (after the Synnefo pull writes or deletes customers). */
+  forgetScopeCache: () => customerRepository.listBuildingsWithCustomers.invalidate(),
 
   // ── The all-customers list (spec 2026-10-21) ──
 
@@ -227,7 +244,7 @@ export const customerRepository = {
       ops.push(prisma.customer.createMany({ data: creates.map((row) => ({ ...row, updatedAt: now })) }))
     }
     for (const { id, data } of updates) ops.push(prisma.customer.update({ where: { id }, data }))
-    return ops.length ? prisma.$transaction(ops) : Promise.resolve([])
+    return ops.length ? forgetScopeAfter(prisma.$transaction(ops)) : Promise.resolve([])
   },
 
   /** Lean existence lookups — a building row carries a lot we do not need. */

@@ -67,6 +67,9 @@ export const customerSyncRepository = {
 
   listBuildingsForLookup: () => customerRepository.listBuildingsForLookup(),
 
+  /** After the pull's writes and deletes: customers may now sit in buildings the kept scope list doesn't name. */
+  forgetScopeCache: () => customerRepository.forgetScopeCache(),
+
   // ── The whole-Synnefo pull (run-all-fetch.js, spec 2026-12-03) ──
 
   /** Every customer with a username: what a pull compares against (the merge fields + building). */
