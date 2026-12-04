@@ -68,7 +68,7 @@ export function createNetworkAlertsSync({ client, now = () => new Date(), scope 
     const ip = (r) => (r.oltExternalId != null ? (olts.ipById.get(r.oltExternalId) ?? null) : null)
     const ids = [...open, ...resolved].map((r) => r.externalId)
     const stored = new Map(
-      (await prisma.oltIncident.findMany({ where: { ...scope, externalId: { in: ids } } })).map((r) => [r.externalId, r]),
+      (await prisma.oltIncident.findMany({ where: { AND: [scope, { externalId: { in: ids } }] } })).map((r) => [r.externalId, r]),
     )
     let saved = 0
     // A resolved copy wins over an open one with the same id (it can't be both; the later list is fresher).
@@ -88,13 +88,14 @@ export function createNetworkAlertsSync({ client, now = () => new Date(), scope 
 
     // Open here, but the portal lists it nowhere now: it ended between passes.
     const stale = await prisma.oltIncident.findMany({
-      where: { ...scope, state: 'open', externalId: { notIn: [...byId.keys()] } },
+      // AND, not a spread: `scope` may itself filter externalId (a spread would drop it and close other rows).
+      where: { AND: [scope, { state: 'open', externalId: { notIn: [...byId.keys()] } }] },
       select: { id: true, lastSeenAt: true },
     })
     for (const s of stale) await prisma.oltIncident.update({ where: { id: s.id }, data: { state: 'resolved', resolvedAt: s.lastSeenAt } })
 
     const { count: purged } = await prisma.oltIncident.deleteMany({
-      where: { ...scope, state: 'resolved', resolvedAt: { lt: new Date(seenAt.getTime() - KEEP_RESOLVED_MS) } },
+      where: { AND: [scope, { state: 'resolved', resolvedAt: { lt: new Date(seenAt.getTime() - KEEP_RESOLVED_MS) } }] },
     })
 
     await saveState({ state: 'OK', lastError: null, lastRunAt: seenAt, lastOkAt: seenAt, consecutiveFailures: 0 })

@@ -98,6 +98,19 @@ describe('network alerts sync', () => {
     expect((await row(3)).oltIp).toBeNull()
   })
 
+  it('never closes an open row outside its scope', async () => {
+    const outside = BASE + 50 // just past SCOPE's range
+    await prisma.oltIncident.create({
+      data: { externalId: outside, kind: 'pon_outage', cause: 'fiber', state: 'open', openedAt: T0, firstSeenAt: T0, lastSeenAt: T0 },
+    })
+    try {
+      await sync(fakeClient({ open: [], resolved: [] })).runOnce()
+      expect((await prisma.oltIncident.findUnique({ where: { externalId: outside } })).state).toBe('open')
+    } finally {
+      await prisma.oltIncident.deleteMany({ where: { externalId: outside } })
+    }
+  })
+
   it('purges rows resolved more than 90 days ago', async () => {
     const old = new Date(T0.getTime() - 91 * 86_400_000)
     await prisma.oltIncident.create({

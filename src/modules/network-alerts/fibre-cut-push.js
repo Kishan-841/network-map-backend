@@ -82,11 +82,10 @@ export function createFibreCutPush({ push = getPush(), now = () => new Date(), o
       const t = now()
       const rows = await prisma.oltIncident.findMany({
         where: {
-          ...scope,
-          cause: 'fiber',
-          OR: [
-            { state: 'open', notifiedAt: null },
-            { state: 'resolved', notifiedAt: { not: null }, restoredNotifiedAt: null },
+          AND: [
+            scope,
+            { cause: 'fiber' },
+            { OR: [{ state: 'open', notifiedAt: null }, { state: 'resolved', notifiedAt: { not: null }, restoredNotifiedAt: null }] },
           ],
         },
       })
