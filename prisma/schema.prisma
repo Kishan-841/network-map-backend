@@ -2033,3 +2033,40 @@ model SynnefoEnquiry {
   @@index([stageCode])
   @@index([lastUpdateAt])
 }
+
+/// The OLT portal's incidents (one per failed PON / OLT), copied every 2 min — spec
+/// docs/superpowers/specs/2026-12-04-olt-network-alerts-design.md. Linked to our customers (usernames) and POP
+/// (oltIp = Olt.ipAddress) when read, not stored, so filling an OLT's IP later links old incidents too.
+model OltIncident {
+  id                 String    @id @default(cuid())
+  externalId         Int       @unique
+  oltExternalId      Int?
+  oltName            String?
+  /// The portal OLT's mgmt ip (from its /olts list).
+  oltIp              String?
+  pon                String?
+  /// pon_outage | olt_outage | area_power | uplink_outage | …
+  kind               String
+  /// fiber | power | unknown
+  cause              String
+  /// open | resolved
+  state              String
+  onuCount           Int       @default(0)
+  customerCount      Int       @default(0)
+  /// Lowercased Synnefo usernames of the customers down.
+  customerUsernames  String[]  @default([])
+  message            String    @default("")
+  distMinM           Int?
+  distMaxM           Int?
+  openedAt           DateTime
+  resolvedAt         DateTime?
+  firstSeenAt        DateTime
+  lastSeenAt         DateTime
+  /// Fibre-cut push sent (fibre, open ≥ 10 min).
+  notifiedAt         DateTime?
+  restoredNotifiedAt DateTime?
+
+  @@index([state, cause])
+  @@index([openedAt])
+  @@index([resolvedAt])
+}
