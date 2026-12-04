@@ -126,6 +126,26 @@ describe('GET /network-alerts', () => {
     expect((await get(IDS.admin, '/count')).body.data.fiberCutsNow).toBe(before)
     await prisma.oltIncident.update({ where: { id: fx.fresh.id }, data: { openedAt: min(5) } })
   })
+
+  it('a cut already pushed still counts while open, even after 24 h', async () => {
+    const before = (await get(IDS.admin, '/count')).body.data.fiberCutsNow
+    await prisma.oltIncident.update({ where: { id: fx.cut.id }, data: { openedAt: min(30 * 60) } })
+    try {
+      expect((await get(IDS.admin, '/count')).body.data.fiberCutsNow).toBe(before)
+    } finally {
+      await prisma.oltIncident.update({ where: { id: fx.cut.id }, data: { openedAt: min(30) } })
+    }
+  })
+
+  it('fibre cuts come first across pages, and a page may hold 200', async () => {
+    // fx.power (opened 40 min ago) is older than fx.cut, but the cut must sort ahead of every non-fibre row.
+    const res = await get(IDS.admin, '', { pageSize: 200 })
+    expect(res.status).toBe(200)
+    const causes = res.body.data.rows.map((r) => r.cause)
+    const lastFiber = causes.lastIndexOf('fiber')
+    const firstOther = causes.findIndex((c) => c !== 'fiber')
+    if (firstOther !== -1) expect(lastFiber).toBeLessThan(firstOther)
+  })
 })
 
 describe('GET /network-alerts/:id', () => {

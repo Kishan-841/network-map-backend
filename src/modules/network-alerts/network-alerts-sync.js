@@ -51,9 +51,13 @@ export function createNetworkAlertsSync({ client, now = () => new Date(), scope 
     const seenAt = now()
     let open
     let resolved
+    let listedOpenIds
     try {
       await refreshOlts(seenAt)
-      open = (await client.listIncidents('open')).map(parseIncident).filter(Boolean)
+      const rawOpen = await client.listIncidents('open')
+      // Every id the portal lists as open, parsed or not: a row we can't parse is still open, not ended.
+      listedOpenIds = rawOpen.map((r) => Number(r?.id)).filter(Number.isInteger)
+      open = rawOpen.map(parseIncident).filter(Boolean)
       resolved = (await client.listIncidents('resolved'))
         .map(parseIncident)
         .filter((r) => r && seenAt.getTime() - r.openedAt.getTime() <= RESOLVED_WINDOW_MS)
@@ -78,6 +82,8 @@ export function createNetworkAlertsSync({ client, now = () => new Date(), scope 
       const data = { ...r, oltIp: ip(r) ?? prev?.oltIp ?? null }
       if (r.state === 'resolved' && prev && same(prev, data)) continue
       if (r.state === 'resolved' && !prev && !data.resolvedAt) data.resolvedAt = seenAt
+      // Back open after it ended: its next end deserves a "restored" push again (the cut push is not repeated).
+      if (r.state === 'open' && prev?.state === 'resolved') data.restoredNotifiedAt = null
       await prisma.oltIncident.upsert({
         where: { externalId: r.externalId },
         create: { ...data, firstSeenAt: seenAt, lastSeenAt: seenAt },
@@ -86,12 +92,16 @@ export function createNetworkAlertsSync({ client, now = () => new Date(), scope 
       saved++
     }
 
-    // Open here, but the portal lists it nowhere now: it ended between passes.
-    const stale = await prisma.oltIncident.findMany({
-      // AND, not a spread: `scope` may itself filter externalId (a spread would drop it and close other rows).
-      where: { AND: [scope, { state: 'open', externalId: { notIn: [...byId.keys()] } }] },
-      select: { id: true, lastSeenAt: true },
-    })
+    // Open here, but the portal lists it nowhere now: it ended between passes. An EMPTY open list closes nothing —
+    // the last outage ending shows up in the resolved list anyway, and a portal hiccup must not end every outage.
+    const keep = [...new Set([...byId.keys(), ...listedOpenIds])]
+    const stale = listedOpenIds.length
+      ? await prisma.oltIncident.findMany({
+          // AND, not a spread: `scope` may itself filter externalId (a spread would drop it and close other rows).
+          where: { AND: [scope, { state: 'open', externalId: { notIn: keep } }] },
+          select: { id: true, lastSeenAt: true },
+        })
+      : []
     for (const s of stale) await prisma.oltIncident.update({ where: { id: s.id }, data: { state: 'resolved', resolvedAt: s.lastSeenAt } })
 
     const { count: purged } = await prisma.oltIncident.deleteMany({

@@ -103,7 +103,13 @@ export function createNetworkAlertsService({ client, now = () => new Date() } = 
     const oltDown = await prisma.oltIncident.count({ where: { state: 'open', kind: 'olt_outage' } })
     const fiberCutsNow = await prisma.oltIncident.count({
       // The push rule: open ≥ 10 min, opened within the last day.
-      where: { state: 'open', cause: 'fiber', openedAt: { lte: new Date(t.getTime() - CUT_AFTER_MS), gte: new Date(t.getTime() - STALE_AFTER_MS) } },
+      // Open ≥ 10 min and either pushed (stays counted until it ends) or fresh enough to be pushed — same as the push.
+      where: {
+        state: 'open',
+        cause: 'fiber',
+        openedAt: { lte: new Date(t.getTime() - CUT_AFTER_MS) },
+        OR: [{ notifiedAt: { not: null } }, { openedAt: { gte: new Date(t.getTime() - STALE_AFTER_MS) } }],
+      },
     })
     return {
       open: { fiber: by.fiber ?? 0, power: by.power ?? 0, unknown: by.unknown ?? 0, oltDown, all: open.reduce((s, g) => s + g._count._all, 0) },
@@ -138,6 +144,8 @@ export function createNetworkAlertsService({ client, now = () => new Date() } = 
         if (needle && !haystack(r, l).includes(needle)) continue
         kept.push(rowOf(r, l, t))
       }
+      // Fibre first on every page (a stable sort keeps the date order within each group).
+      kept.sort((a, b) => Number(b.cause === 'fiber') - Number(a.cause === 'fiber'))
       const sync = await prisma.complaintSyncState.findUnique({ where: { id: NETWORK_ALERTS_SYNC_ID } })
       return {
         connected: Boolean(client?.enabled),

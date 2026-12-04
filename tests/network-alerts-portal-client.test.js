@@ -43,10 +43,15 @@ describe('OLT portal client', () => {
     await expect(again.c.listIncidents('open')).rejects.toBeInstanceOf(PortalError)
   })
 
-  it('GET incidents uses state', async () => {
+  it('GET incidents uses state and asks for up to 500 (the portal sends only 100 unless asked)', async () => {
     const { c, calls } = client([LOGIN, json(200, [])])
     await c.listIncidents('resolved')
-    expect(calls[1].url).toBe(`${URL_}/incidents?state=resolved`)
+    expect(calls[1].url).toBe(`${URL_}/incidents?state=resolved&limit=500`)
+  })
+
+  it('a 200 answer that is not a list is a PortalError, not an empty list', async () => {
+    const { c } = client([LOGIN, json(200, { detail: 'maintenance' })])
+    await expect(c.listIncidents('open')).rejects.toBeInstanceOf(PortalError)
   })
 
   it('listOlts keeps only id, name, mgmt ip', async () => {

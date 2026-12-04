@@ -83,7 +83,7 @@ describe('network alerts sync', () => {
   it('an open one missing from both lists closes with resolvedAt = lastSeenAt', async () => {
     const before = (await row(1)).lastSeenAt
     const at = new Date(T0.getTime() + 480_000)
-    const r = await sync(fakeClient({ open: [], resolved: [] }), at).runOnce()
+    const r = await sync(fakeClient({ open: [raw(5)], resolved: [] }), at).runOnce()
     expect(r.closed).toBeGreaterThanOrEqual(1)
     expect(await row(1)).toMatchObject({ state: 'resolved', resolvedAt: before })
   })
@@ -109,6 +109,27 @@ describe('network alerts sync', () => {
     } finally {
       await prisma.oltIncident.deleteMany({ where: { externalId: outside } })
     }
+  })
+
+  it('an empty open list closes nothing (a portal hiccup must not end every outage)', async () => {
+    await sync(fakeClient({ open: [raw(10), raw(11)] })).runOnce()
+    const r = await sync(fakeClient({ open: [], resolved: [] }), new Date(T0.getTime() + 600_000)).runOnce()
+    expect(r.ok).toBe(true)
+    expect(r.closed).toBe(0)
+    expect((await row(10)).state).toBe('open')
+  })
+
+  it('an open incident the parser rejects is not closed', async () => {
+    await sync(fakeClient({ open: [raw(12), raw(13)] })).runOnce()
+    await sync(fakeClient({ open: [raw(12), raw(13, { opened_at: null })] }), new Date(T0.getTime() + 720_000)).runOnce()
+    expect((await row(13)).state).toBe('open')
+  })
+
+  it('a resolved incident that reopens clears its restored-push mark', async () => {
+    await sync(fakeClient({ open: [raw(14)] })).runOnce()
+    await prisma.oltIncident.update({ where: { externalId: BASE + 14 }, data: { state: 'resolved', resolvedAt: T0, notifiedAt: T0, restoredNotifiedAt: T0 } })
+    await sync(fakeClient({ open: [raw(14)] }), new Date(T0.getTime() + 840_000)).runOnce()
+    expect(await row(14)).toMatchObject({ state: 'open', resolvedAt: null, restoredNotifiedAt: null })
   })
 
   it('purges rows resolved more than 90 days ago', async () => {

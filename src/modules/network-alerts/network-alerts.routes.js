@@ -32,7 +32,7 @@ networkAlertRoutes.get(
       q: text(80),
       day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       page: int(1, 10_000),
-      pageSize: int(1, 50),
+      pageSize: int(1, 200),
     }),
   ),
   wrap((req) => service.list(req.user, { ...req.validatedQuery, page: req.validatedQuery.page ?? 1, pageSize: req.validatedQuery.pageSize ?? 30 })),

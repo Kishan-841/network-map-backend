@@ -62,13 +62,21 @@ export function createPortalClient({ url, username, password, fetchImpl = global
     throw new PortalError('OLT portal refused the login token')
   }
 
-  const list = (body) => (Array.isArray(body) ? body : Array.isArray(body?.items) ? body.items : Array.isArray(body?.data) ? body.data : [])
+  // A 200 that isn't a list (maintenance page, a changed API) must fail the pass, never read as "nothing open":
+  // an empty open list would otherwise end every stored outage.
+  const list = (body) => {
+    if (Array.isArray(body)) return body
+    if (Array.isArray(body?.items)) return body.items
+    if (Array.isArray(body?.data)) return body.data
+    throw new PortalError('OLT portal sent an answer that is not a list')
+  }
 
   return {
     enabled,
     /** Incidents in one state ('open' | 'resolved'), as the portal sends them. */
     async listIncidents(state) {
-      return list(await get(`/incidents?state=${encodeURIComponent(state)}`))
+      // The portal sends the newest 100 unless asked; 100 resolved is under a day, the sync reads 2 days.
+      return list(await get(`/incidents?state=${encodeURIComponent(state)}&limit=500`))
     },
     /** id, name, mgmt ip of every OLT — nothing else (see above). */
     async listOlts() {
