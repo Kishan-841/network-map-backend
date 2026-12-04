@@ -51,7 +51,8 @@ function searchWhere(q) {
 export const enquiriesService = {
   async list(actor, { stage, q, page = 1, pageSize = 30 }) {
     const { where: scope, known } = await scopeOf(actor)
-    const filters = [scope, searchWhere(q)].filter(Boolean)
+    // Open only: closed ones are kept for activations (4 Dec 2026), not listed.
+    const filters = [scope, { closedAt: null }, searchWhere(q)].filter(Boolean)
     const base = { AND: filters }
     const where = stage == null ? base : { AND: [...filters, { stageCode: stage }] }
     const [rows, total, byStage, sync] = await Promise.all([
@@ -76,12 +77,15 @@ export const enquiriesService = {
     }
   },
 
-  /** One enquiry for its page (2 Dec 2026), plus the sales names; out of scope reads as not found. */
+  /**
+   * One enquiry for its page (2 Dec 2026), plus the sales names; out of scope reads as not found. A closed one too
+   * (`closedAt` set) — an activation links to it (4 Dec 2026).
+   */
   async get(actor, externalNo) {
     const { where: scope, known } = await scopeOf(actor)
     const row = await prisma.synnefoEnquiry.findFirst({
       where: { AND: [scope, { externalNo }] },
-      select: { ...ROW_SELECT, salesExecutive: true, salesTl: true },
+      select: { ...ROW_SELECT, salesExecutive: true, salesTl: true, closedAt: true },
     })
     if (!row) throw ApiError.notFound('Enquiry not found')
     return { ...row, zoneKnown: known.has(foldBuildingName(row.zoneName)) }
@@ -90,6 +94,6 @@ export const enquiriesService = {
   /** The Today tile: open enquiries in my zones (everything for ADMIN). */
   async count(actor) {
     const { where } = await scopeOf(actor)
-    return { open: await prisma.synnefoEnquiry.count({ where }) }
+    return { open: await prisma.synnefoEnquiry.count({ where: { AND: [where, { closedAt: null }] } }) }
   },
 }

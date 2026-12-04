@@ -65,6 +65,9 @@ export const customerSyncRepository = {
     return res.count
   },
 
+  /** A whole pull is RUNNING now (the 15-minute activations read waits for it). */
+  hasRunningPull: async () => (await prisma.customerSyncRun.count({ where: { status: 'RUNNING' } })) > 0,
+
   listBuildingsForLookup: () => customerRepository.listBuildingsForLookup(),
 
   /** After the pull's writes and deletes: customers may now sit in buildings the kept scope list doesn't name. */
