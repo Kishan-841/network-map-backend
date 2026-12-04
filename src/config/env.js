@@ -91,6 +91,14 @@ export const env = {
     // Background refresh of stored connection status; OLT_SYNC=off disables it.
     sync: String(process.env.OLT_SYNC ?? '').trim().toLowerCase() !== 'off',
   },
+  // OLT portal incidents (network alerts, spec 2026-12-04): a viewer LOGIN, separate from the OLT_API_* key.
+  // Any of the three unset = feature off; deliberately NOT required. NETWORK_ALERTS_SYNC=off stops the copy.
+  networkAlerts: {
+    url: (process.env.NETWORK_ALERTS_URL ?? '').replace(/\/+$/, ''),
+    username: process.env.NETWORK_ALERTS_USERNAME,
+    password: process.env.NETWORK_ALERTS_PASSWORD,
+    sync: String(process.env.NETWORK_ALERTS_SYNC ?? '').trim().toLowerCase() !== 'off',
+  },
   // Synnefo billing admin (customer fetch by zone, spec 2026-10-22). All three
   // unset = feature off; deliberately NOT required.
   synnefo: {
