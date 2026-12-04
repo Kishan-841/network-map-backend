@@ -36,6 +36,8 @@ beforeAll(async () => {
   enq.a2 = await make(2, `${S} nanded  city`, { lastUpdateAt: new Date('2026-12-02T07:00:00Z'), stageCode: 14, stageText: 'Feasibility - Sales Follow Up' })
   enq.b1 = await make(3, `${S} WALUJ`, { lastUpdateAt: new Date('2026-12-02T06:00:00Z') })
   enq.x1 = await make(4, `${S} NOT OURS`, { lastUpdateAt: new Date('2026-12-02T04:00:00Z') })
+  // Left Synnefo's open list (4 Dec 2026: kept 90 days, so an activation can find it) — never in the open list.
+  enq.c1 = await make(5, `${S} NANDED CITY`, { lastUpdateAt: new Date('2026-12-02T08:00:00Z'), closedAt: new Date('2026-12-03T00:00:00Z') })
 })
 afterAll(async () => {
   await prisma.synnefoEnquiry.deleteMany({ where: { id: { in: Object.values(enq).map((e) => e.id) } } })
@@ -73,7 +75,7 @@ describe('GET /enquiries', () => {
   })
   it('admin sees every enquiry; one whose zone is not in the app is marked', async () => {
     const r = await get(IDS.admin, { pageSize: 50, q: P }) // only this test's rows (the real mirror may hold ~1,400)
-    expect(mine(r).sort()).toEqual(Object.values(enq).map((e) => e.externalNo).sort())
+    expect(mine(r).sort()).toEqual([enq.a1, enq.a2, enq.b1, enq.x1].map((e) => e.externalNo).sort())
     const x = r.body.data.rows.find((row) => row.externalNo === enq.x1.externalNo)
     expect(x.zoneKnown).toBe(false)
     expect(r.body.data.rows.find((row) => row.externalNo === enq.a1.externalNo).zoneKnown).toBe(true)
@@ -98,6 +100,20 @@ describe('GET /enquiries', () => {
   it('count: open enquiries in my zones', async () => {
     const r = await request(app).get('/api/v1/enquiries/count').set(...as(IDS.tech))
     expect(r.body.data).toEqual({ open: 2 })
+  })
+})
+
+describe('closed enquiries (4 Dec 2026)', () => {
+  it('are not in the list, the stage counts or the count', async () => {
+    const r = await get(IDS.tech)
+    expect(nos(r)).not.toContain(enq.c1.externalNo)
+    expect(r.body.data.total).toBe(2)
+    expect(r.body.data.stages.reduce((n, s) => n + s.count, 0)).toBe(2)
+  })
+  it('still open on their own page (an activation links to it), with when it closed', async () => {
+    const r = await request(app).get(`/api/v1/enquiries/${enq.c1.externalNo}`).set(...as(IDS.tech))
+    expect(r.status).toBe(200)
+    expect(r.body.data.closedAt).toBe('2026-12-03T00:00:00.000Z')
   })
 })
 

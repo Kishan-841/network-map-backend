@@ -1,7 +1,8 @@
 /**
  * Pure HTML reader for Synnefo's "Enquiry Management" grid (`#crminquiry-grid`, recon 2 Dec 2026).
  * No HTTP, no prisma. Read-only: no link of a row is returned (the Operations cell has action
- * links), and Username / Campaign / IVR / Customer Reference / Added By are never copied.
+ * links), and Campaign / IVR / Customer Reference / Added By are never copied. Username IS copied since
+ * 4 Dec 2026: it is how an activated customer is traced back to its enquiry (owner).
  *
  * Two columns are both called "Comment": the FIRST holds the last update ("Feasibility: Yes
  * comment: : 02-12-2026 11:38:56"), so cells are read by position, not by header name.
@@ -69,6 +70,7 @@ export function parseEnquiryGrid(html) {
         createdOnAt: istDateTime(at('Created On')),
         salesExecutive: at('Sales Executive'),
         salesTl: at('Sales TL'),
+        username: at('Username'),
       })
     }
   }

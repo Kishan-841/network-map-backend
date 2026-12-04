@@ -37,12 +37,19 @@ describe('parseEnquiryGrid', () => {
         pinCode: '431001', address: 'Flat 4, Golden City', building: 'Golden City', connectionsNeeded: '2', zoneName: 'NANDED CITY',
         leadSource: 'Sales Team', followUpAt: new Date('2026-12-02T18:30:00Z'), lastUpdateAt: new Date('2026-12-02T06:08:56Z'),
         createdOnAt: new Date('2026-12-02T06:08:48Z'), salesExecutive: 'TUSHAR CHEPURE', salesTl: 'DEEPAK SONAWANE',
+        username: 'asha_p',
       },
     ])
   })
-  it('never carries Username, Campaign, IVR, Customer Reference, Added By or any link', () => {
+  it('never carries Campaign, IVR, Customer Reference, Added By or any link', () => {
     const [r] = parseEnquiryGrid(page([row()])).rows
-    expect(JSON.stringify(r)).not.toMatch(/asha_p|GAZON|61930351|REF9|admin|href|close/i)
+    expect(JSON.stringify(r)).not.toMatch(/GAZON|61930351|REF9|admin|href|close/i)
+  })
+  // The customer's Synnefo username, set once their user is created (stage 11 on): how an activation finds its
+  // enquiry (owner, 4 Dec 2026). Before that the cell reads "--".
+  it('carries the Username once Synnefo has one; "--" → null', () => {
+    expect(parseEnquiryGrid(page([row()])).rows[0].username).toBe('asha_p')
+    expect(parseEnquiryGrid(page([row({ Username: '--' })])).rows[0].username).toBeNull()
   })
   it('blank and "--" become null; a comment without a date gives no lastUpdateAt', () => {
     const [r] = parseEnquiryGrid(page([row({ Building: '', 'Follow Up Date': '--', Comment: 'New lead', 'Sub Category': 'Not Interested' })])).rows

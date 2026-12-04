@@ -9,6 +9,8 @@ import { getSynnefoClient } from './lib/synnefo/client.js'
 import { syncQueue } from './modules/customer-sync/customer-sync.runtime.js'
 import { customerSyncService } from './modules/customer-sync/customer-sync.service.js'
 import { createNightlySchedule } from './modules/customer-sync/customer-sync.schedule.js'
+import { createRecentActivations } from './modules/customer-sync/run-recent-activations.js'
+import { customerSyncRepository } from './modules/customer-sync/customer-sync.repository.js'
 import { createComplaintPoller } from './modules/complaints/complaint-poller.js'
 import { complaintsRepository } from './modules/complaints/complaints.repository.js'
 import { createSynnefoComplaintSource } from './lib/complaints/synnefo-source.js'
@@ -69,6 +71,15 @@ if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test' && process.env
   console.log('Enquiry sync from Synnefo: on (every 15 min)')
 }
 
+// Today's activations (4 Dec 2026): every 15 min, read the top of Synnefo's Active list (newest activation first)
+// and write today's / yesterday's new customers, so "Activated today" is live. ACTIVATIONS_SYNC=off disables it.
+let recentActivations = null
+if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test' && process.env.ACTIVATIONS_SYNC !== 'off') {
+  recentActivations = createRecentActivations({ client: getSynnefoClient(), repo: customerSyncRepository })
+  recentActivations.start()
+  console.log('Recent activations from Synnefo: on (every 15 min)')
+}
+
 // Attendance selfies are hard-deleted after 2 months (spec 2026-11-27-technicians-02):
 // once a minute after boot, then daily. Never in tests.
 let selfieTimer = null
@@ -111,6 +122,7 @@ async function shutdown(signal) {
   oltSync?.stop()
   complaintPoller?.stop()
   enquirySync?.stop()
+  recentActivations?.stop()
   if (selfieTimer) clearInterval(selfieTimer)
   nightlyPull?.stop()
   if (syncStarted) syncQueue.stop()

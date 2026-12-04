@@ -31,6 +31,73 @@ function toCustomerData(row) {
   }
 }
 
+export const newBreakdown = (read) => ({
+  read, active: 0, noUsername: 0, duplicate: 0, created: 0, updated: 0, unchanged: 0, matched: 0, noBuilding: 0, deleted: 0,
+})
+
+/** Active grid rows with a username → import fields, one per username (the later row wins). Counts into `breakdown`. */
+export function collectActive(gridRows, breakdown) {
+  const byUsername = new Map()
+  gridRows.forEach((gridRow, index) => {
+    if (!isActive(gridRow.Status)) return
+    breakdown.active += 1
+    const row = toImportFields(gridRow, index)
+    if (!row.username) {
+      breakdown.noUsername += 1
+      return
+    }
+    if (byUsername.has(row.username)) breakdown.duplicate += 1
+    byUsername.set(row.username, row)
+  })
+  return byUsername
+}
+
+/**
+ * Writes collected rows the way every Synnefo read does (the nightly pull and the 15-minute activations read, 4 Dec 2026):
+ * new → created with its building matched by name (one match, or one by zone) else none; stored (`stored`: username → row)
+ * → changed Synnefo fields updated (a blank cell never erases), and a building set only if it had none.
+ * @returns {Promise<{ updatedCount: number }>} a row whose only change was getting its building counts as updated
+ */
+export async function writeRows({ byUsername, stored, repo, breakdown }) {
+  const needBuilding = [...byUsername.values()].filter((r) => r.buildingName && !stored.get(r.username)?.buildingId)
+  const lookup = needBuilding.length
+    ? matchBuildingNames([...new Set(needBuilding.map((r) => r.buildingName))], await repo.listBuildingsForLookup())
+    : {}
+  const buildingFor = (row) => {
+    const matches = row.buildingName ? (lookup[row.buildingName]?.matches ?? []) : []
+    if (matches.length === 1) return matches[0].id
+    return matches.length > 1 ? (pickBuildingByZone(matches, row.networkZone)?.id ?? null) : null
+  }
+
+  const creates = []
+  const updates = []
+  const setBuildings = []
+  for (const row of byUsername.values()) {
+    const data = toCustomerData(row)
+    const old = stored.get(row.username)
+    if (!old) {
+      const buildingId = buildingFor(row)
+      if (!buildingId) breakdown.noBuilding += 1
+      creates.push({ ...data, buildingId })
+      continue
+    }
+    const { data: changed, changed: isChanged } = mergeCustomerUpdate(old, data)
+    if (isChanged) updates.push({ id: old.id, data: changed })
+    let buildingId = old.buildingId
+    if (!buildingId) {
+      buildingId = buildingFor(row)
+      if (buildingId) setBuildings.push({ id: old.id, buildingId })
+    }
+    if (!buildingId) breakdown.noBuilding += 1
+    const gotBuilding = !old.buildingId && Boolean(buildingId)
+    if (!isChanged && !gotBuilding) breakdown.unchanged += 1
+  }
+  breakdown.created = await repo.createCustomers(creates)
+  breakdown.updated = await repo.updateCustomers(updates)
+  breakdown.matched = await repo.setBuildingsIfNone(setBuildings)
+  return { updatedCount: breakdown.updated + setBuildings.filter((s) => !updates.some((u) => u.id === s.id)).length }
+}
+
 /**
  * Every Active Synnefo customer, all zones, into our DB (spec 2026-12-03-synnefo-all-customers). Synnefo is the only source:
  *
@@ -113,63 +180,15 @@ export async function runAllFetch({
     if (gridRows.length !== first.total) moved = true
 
     // ── 2. Active rows with a username, one per username ──
-    const breakdown = { read: gridRows.length, active: 0, noUsername: 0, duplicate: 0, created: 0, updated: 0, unchanged: 0, matched: 0, noBuilding: 0, deleted: 0 }
-    const byUsername = new Map()
-    gridRows.forEach((gridRow, index) => {
-      if (!isActive(gridRow.Status)) return
-      breakdown.active += 1
-      const row = toImportFields(gridRow, index)
-      if (!row.username) {
-        breakdown.noUsername += 1
-        return
-      }
-      if (byUsername.has(row.username)) breakdown.duplicate += 1
-      byUsername.set(row.username, row)
-    })
+    const breakdown = newBreakdown(gridRows.length)
+    const byUsername = collectActive(gridRows, breakdown)
     if (shouldStop()) throw new StopRun('Server restarted')
 
     // ── Buildings: only for rows that have none yet ──
     const stored = new Map((await repo.listCustomersForSync()).map((c) => [c.username, c]))
     // Delete candidates and the 90 % guard are measured on what we stored BEFORE this pull wrote anything.
     const inScope = await repo.listForDelete(deleteScope)
-    const needBuilding = [...byUsername.values()].filter((r) => r.buildingName && !stored.get(r.username)?.buildingId)
-    const lookup = needBuilding.length
-      ? matchBuildingNames([...new Set(needBuilding.map((r) => r.buildingName))], await repo.listBuildingsForLookup())
-      : {}
-    const buildingFor = (row) => {
-      const matches = row.buildingName ? (lookup[row.buildingName]?.matches ?? []) : []
-      if (matches.length === 1) return matches[0].id
-      return matches.length > 1 ? (pickBuildingByZone(matches, row.networkZone)?.id ?? null) : null
-    }
-
-    const creates = []
-    const updates = []
-    const setBuildings = []
-    for (const row of byUsername.values()) {
-      const data = toCustomerData(row)
-      const old = stored.get(row.username)
-      if (!old) {
-        const buildingId = buildingFor(row)
-        if (!buildingId) breakdown.noBuilding += 1
-        creates.push({ ...data, buildingId })
-        continue
-      }
-      const { data: changed, changed: isChanged } = mergeCustomerUpdate(old, data)
-      if (isChanged) updates.push({ id: old.id, data: changed })
-      let buildingId = old.buildingId
-      if (!buildingId) {
-        buildingId = buildingFor(row)
-        if (buildingId) setBuildings.push({ id: old.id, buildingId })
-      }
-      if (!buildingId) breakdown.noBuilding += 1
-      const gotBuilding = !old.buildingId && Boolean(buildingId)
-      if (!isChanged && !gotBuilding) breakdown.unchanged += 1
-    }
-    breakdown.created = await repo.createCustomers(creates)
-    breakdown.updated = await repo.updateCustomers(updates)
-    breakdown.matched = await repo.setBuildingsIfNone(setBuildings)
-    // A row whose only change was getting its building counts as updated.
-    const updatedCount = breakdown.updated + setBuildings.filter((s) => !updates.some((u) => u.id === s.id)).length
+    const { updatedCount } = await writeRows({ byUsername, stored, repo, breakdown })
 
     // ── 3. Synnefo is the source: drop who it no longer lists ──
     const report = { breakdown, deleteSkipped: null }
