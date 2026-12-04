@@ -9,6 +9,8 @@ import { CHANNEL } from '../tracking/tracking-alerts.service.js'
  * marked, so the next pass retries; an accepted one is never sent again.
  */
 export const CUT_AFTER_MS = 10 * 60_000
+/** Opened longer ago than this = old news (the portal keeps some incidents open for weeks, 4 Dec 2026): no cut push. */
+export const STALE_AFTER_MS = 24 * 60 * 60_000
 
 export function durationText(ms) {
   const min = Math.floor(ms / 60_000)
@@ -24,7 +26,10 @@ export function dueNotifications(rows, now) {
   const t = now.getTime()
   const fibre = rows.filter((r) => r.cause === 'fiber')
   return {
-    cuts: fibre.filter((r) => r.state === 'open' && !r.notifiedAt && t - new Date(r.openedAt).getTime() >= CUT_AFTER_MS),
+    cuts: fibre.filter((r) => {
+      const age = t - new Date(r.openedAt).getTime()
+      return r.state === 'open' && !r.notifiedAt && age >= CUT_AFTER_MS && age <= STALE_AFTER_MS
+    }),
     restored: fibre.filter((r) => r.state === 'resolved' && r.notifiedAt && !r.restoredNotifiedAt),
   }
 }

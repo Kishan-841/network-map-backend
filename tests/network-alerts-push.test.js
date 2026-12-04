@@ -49,6 +49,10 @@ describe('dueNotifications / durationText', () => {
     expect(dueNotifications([{ ...base, openedAt: ago(9) }], NOW).cuts).toHaveLength(0)
     expect(dueNotifications([{ ...base, openedAt: new Date(NOW.getTime() - CUT_AFTER_MS) }], NOW).cuts).toHaveLength(1)
   })
+  it('an incident opened more than a day ago is old news, not a new cut (the portal keeps some open for weeks)', () => {
+    expect(dueNotifications([{ ...base, openedAt: ago(24 * 60 + 1) }], NOW).cuts).toHaveLength(0)
+    expect(dueNotifications([{ ...base, openedAt: ago(24 * 60 - 1) }], NOW).cuts).toHaveLength(1)
+  })
   it('power never due; already notified not again', () => {
     expect(dueNotifications([{ ...base, cause: 'power', openedAt: ago(60) }], NOW).cuts).toHaveLength(0)
     expect(dueNotifications([{ ...base, openedAt: ago(60), notifiedAt: ago(40) }], NOW).cuts).toHaveLength(0)

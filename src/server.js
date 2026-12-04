@@ -10,6 +10,8 @@ import { syncQueue } from './modules/customer-sync/customer-sync.runtime.js'
 import { customerSyncService } from './modules/customer-sync/customer-sync.service.js'
 import { createNightlySchedule } from './modules/customer-sync/customer-sync.schedule.js'
 import { createRecentActivations } from './modules/customer-sync/run-recent-activations.js'
+import { getPortalClient } from './lib/network-alerts/portal-client.js'
+import { createNetworkAlertsSync } from './modules/network-alerts/network-alerts-sync.js'
 import { customerSyncRepository } from './modules/customer-sync/customer-sync.repository.js'
 import { createComplaintPoller } from './modules/complaints/complaint-poller.js'
 import { complaintsRepository } from './modules/complaints/complaints.repository.js'
@@ -80,6 +82,15 @@ if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test' && process.env
   console.log('Recent activations from Synnefo: on (every 15 min)')
 }
 
+// Network alerts (spec 2026-12-04-olt-network-alerts-design): copy the OLT portal's incidents every 2 min and push
+// fibre cuts to admins. Needs NETWORK_ALERTS_URL/USERNAME/PASSWORD; NETWORK_ALERTS_SYNC=off disables it.
+let networkAlertsSync = null
+if (getPortalClient().enabled && process.env.NODE_ENV !== 'test' && env.networkAlerts.sync) {
+  networkAlertsSync = createNetworkAlertsSync({ client: getPortalClient() })
+  networkAlertsSync.start()
+  console.log('Network alerts from the OLT portal: on (every 2 min)')
+}
+
 // Attendance selfies are hard-deleted after 2 months (spec 2026-11-27-technicians-02):
 // once a minute after boot, then daily. Never in tests.
 let selfieTimer = null
@@ -123,6 +134,7 @@ async function shutdown(signal) {
   complaintPoller?.stop()
   enquirySync?.stop()
   recentActivations?.stop()
+  networkAlertsSync?.stop()
   if (selfieTimer) clearInterval(selfieTimer)
   nightlyPull?.stop()
   if (syncStarted) syncQueue.stop()
