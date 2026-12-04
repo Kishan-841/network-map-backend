@@ -100,12 +100,13 @@ export function createNetworkAlertsService({ client, now = () => new Date() } = 
   async function counts(t) {
     const open = await prisma.oltIncident.groupBy({ by: ['cause'], where: { state: 'open' }, _count: { _all: true } })
     const by = Object.fromEntries(open.map((g) => [g.cause, g._count._all]))
+    const oltDown = await prisma.oltIncident.count({ where: { state: 'open', kind: 'olt_outage' } })
     const fiberCutsNow = await prisma.oltIncident.count({
       // The push rule: open ≥ 10 min, opened within the last day.
       where: { state: 'open', cause: 'fiber', openedAt: { lte: new Date(t.getTime() - CUT_AFTER_MS), gte: new Date(t.getTime() - STALE_AFTER_MS) } },
     })
     return {
-      open: { fiber: by.fiber ?? 0, power: by.power ?? 0, unknown: by.unknown ?? 0, all: open.reduce((s, g) => s + g._count._all, 0) },
+      open: { fiber: by.fiber ?? 0, power: by.power ?? 0, unknown: by.unknown ?? 0, oltDown, all: open.reduce((s, g) => s + g._count._all, 0) },
       fiberCutsNow,
     }
   }

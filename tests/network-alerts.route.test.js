@@ -84,8 +84,16 @@ describe('GET /network-alerts', () => {
     expect(cut.minutesOpen).toBeGreaterThanOrEqual(29)
     expect(d.counts.open.fiber).toBeGreaterThanOrEqual(2)
     expect(d.counts.open.power).toBeGreaterThanOrEqual(1)
+    expect(typeof d.counts.open.oltDown).toBe('number')
     expect(d.counts.fiberCutsNow).toBeGreaterThanOrEqual(1)
     expect(typeof d.connected).toBe('boolean')
+  })
+
+  it('counts OLTs down apart (kind olt_outage)', async () => {
+    const before = (await get(IDS.admin)).body.data.counts.open.oltDown
+    await prisma.oltIncident.update({ where: { id: fx.power.id }, data: { kind: 'olt_outage' } })
+    expect((await get(IDS.admin)).body.data.counts.open.oltDown).toBe(before + 1)
+    await prisma.oltIncident.update({ where: { id: fx.power.id }, data: { kind: 'area_power' } })
   })
 
   it('cause and zone filters; q finds by OLT name and by customer username', async () => {
