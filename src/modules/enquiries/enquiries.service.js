@@ -6,10 +6,9 @@ import { ENQUIRY_SYNC_ID } from './enquiry-sync.js'
 /**
  * Open Synnefo enquiries for the app (spec 2026-12-02-synnefo-enquiries-design). Enquiries are not
  * customers yet, so their only link to a zone is Synnefo's zone NAME, matched to ours folded (case,
- * spaces, punctuation ignored). Technicians and area heads: their zones; ADMIN: everything, with
- * `zoneKnown: false` on zones the app doesn't have. Other roles: 403.
+ * spaces, punctuation ignored). ADMIN only (owner, 7 Dec 2026 — removed for area heads and technicians):
+ * everything, with `zoneKnown: false` on zones the app doesn't have. Other roles: 403.
  */
-const ZONE_ROLES = new Set(['TECHNICIAN', 'AREA_HEAD'])
 const ROW_SELECT = {
   externalNo: true, stageCode: true, stageText: true, subCategory: true, customerName: true, mobile: true, pinCode: true,
   address: true, building: true, connectionsNeeded: true, zoneName: true, leadSource: true, followUpAt: true,
@@ -17,7 +16,7 @@ const ROW_SELECT = {
 }
 
 async function scopeOf(actor) {
-  if (actor?.role !== 'ADMIN' && !ZONE_ROLES.has(actor?.role)) throw ApiError.forbidden('Enquiries are for technicians, area heads and admins')
+  if (actor?.role !== 'ADMIN') throw ApiError.forbidden('Enquiries are for admins')
   const ourZones = await prisma.zone.findMany({ select: { id: true, name: true } })
   // A folded name is a match key only when it is non-empty AND belongs to exactly one of our zones
   // (security review, 2 Dec 2026): "--" folds to "" and would match every blank Synnefo zone; two
@@ -29,10 +28,7 @@ async function scopeOf(actor) {
   }
   const usable = (key) => !!key && owners.get(key) === 1
   const known = new Set([...owners.keys()].filter(usable))
-  if (actor.role === 'ADMIN') return { where: {}, known }
-  const names = (await prisma.synnefoEnquiry.groupBy({ by: ['zoneName'] })).map((g) => g.zoneName).filter(Boolean)
-  const mine = new Set(ourZones.filter((z) => (actor.zoneIds ?? []).includes(z.id)).map((z) => foldBuildingName(z.name)).filter(usable))
-  return { where: { zoneName: { in: names.filter((n) => mine.has(foldBuildingName(n))) } }, known }
+  return { where: {}, known }
 }
 
 function searchWhere(q) {
