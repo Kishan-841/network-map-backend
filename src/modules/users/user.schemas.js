@@ -62,6 +62,8 @@ export const bulkCreateUsersSchema = z.object({
           password: z.string().optional().default(''),
           role: z.string().trim().optional().default(''),
           reportsToEmail: z.string().trim().optional().default(''),
+          // Zone names for roles that hold zones (area head, technician, team leader…); matched case-insensitively.
+          zoneNames: z.array(z.string().max(200)).max(50).optional().default([]),
         })
         .strip(),
     )
