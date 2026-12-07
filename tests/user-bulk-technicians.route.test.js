@@ -89,4 +89,32 @@ describe('POST /users/bulk — area heads and technicians', () => {
     expect(tl.managerId).toBe((await user(at('sm'))).id)
     expect(zoneNames(tl)).toEqual([`${S} Zone three`])
   })
+
+  // 7 Dec 2026: the owner's real sheet names the TL ("NIKHIL MAZIRE") instead of giving an email.
+  it("reports-to may be the area head's name (sheet or existing, any case/spacing); emails are saved lowercase", async () => {
+    const res = await post([
+      { name: 'Tech N', email: at('TechN').replace('techn', 'TechN'), password: 'Passw0rd1', role: 'TECHNICIAN', reportsToEmail: 'nikhil   MAZIRE' },
+      { name: 'NIKHIL MAZIRE', email: at('nikhil'), password: 'Passw0rd1', role: 'AREA_HEAD', zoneNames: [`${S} Zone one`] },
+      { name: 'Tech O', email: at('techo'), password: 'Passw0rd1', role: 'TECHNICIAN', reportsToEmail: 'old head' },
+    ])
+    expect(res.body.data.errors).toEqual([])
+    const n = await user(at('techn'))
+    expect(n).not.toBeNull()
+    expect(n.managerId).toBe((await user(at('nikhil'))).id)
+    expect(zoneNames(n)).toEqual([`${S} Zone one`])
+    expect((await user(at('techo'))).managerId).toBe((await user(at('oldhead'))).id)
+  })
+
+  it('a name that matches no area head, or two, is an error that says so', async () => {
+    const res = await post([
+      { name: 'Twin', email: at('twin1'), password: 'Passw0rd1', role: 'AREA_HEAD', zoneNames: [`${S} Zone one`] },
+      { name: 'twin', email: at('twin2'), password: 'Passw0rd1', role: 'AREA_HEAD', zoneNames: [`${S} Zone one`] },
+      { name: 'T3', email: at('t3'), password: 'Passw0rd1', role: 'TECHNICIAN', reportsToEmail: 'Twin' },
+      { name: 'T4', email: at('t4'), password: 'Passw0rd1', role: 'TECHNICIAN', reportsToEmail: 'Nobody Here' },
+    ])
+    const msg = (row) => res.body.data.errors.filter((e) => e.row === row).map((e) => e.message).join(' | ')
+    expect(msg(3)).toMatch(/more than one area head/i)
+    expect(msg(4)).toMatch(/not in the file or the system/)
+    expect(res.body.data.created).toEqual([])
+  })
 })

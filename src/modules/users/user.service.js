@@ -229,6 +229,26 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
         }
       }
 
+      // Reports-to given as a NAME (no "@"), as people write it in real sheets ("NIKHIL MAZIRE"):
+      // match it, ignoring case and extra spaces, to exactly one person of the role this row
+      // reports to — in the sheet or already in the system — and carry on with their email.
+      const nameKey = (v) => String(v ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+      const byName = norm.filter((r) => r.reportsTo && !r.reportsTo.includes('@') && BULK_REPORTS_TO[r.role])
+      if (byName.length) {
+        const wanted = [...new Set(byName.map((r) => BULK_REPORTS_TO[r.role].role))]
+        const known = await prisma.user.findMany({ where: { role: { in: wanted }, isActive: true }, select: { name: true, email: true, role: true } })
+        const people = [...norm.filter((r) => r.emailKey).map((r) => ({ name: r.name, email: r.emailKey, role: r.role })), ...known]
+        for (const row of byName) {
+          const { role: need, label } = BULK_REPORTS_TO[row.role]
+          const hits = [...new Set(people.filter((u) => u.role === need && nameKey(u.name) === nameKey(row.reportsTo)).map((u) => u.email.toLowerCase()))]
+          if (hits.length === 1) row.reportsToKey = hits[0]
+          else if (hits.length > 1) {
+            push(row.rowNo, row.email, `Reports-to "${row.reportsTo}" matches more than one ${label} — use their email`)
+            row.reportsToAmbiguous = true
+          }
+        }
+      }
+
       // Existing accounts (a bulk create never overwrites) and any external
       // referenced manager/leader — fetched once, case-insensitive.
       const wantEmails = new Set()
@@ -265,6 +285,7 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
         const rule = BULK_REPORTS_TO[row.role]
         if (!rule) continue
         const { role: need, label } = rule
+        if (row.reportsToAmbiguous) continue
         if (!row.reportsTo) {
           push(row.rowNo, row.email, `Reports to (${label} email) is required`)
         } else {
@@ -310,7 +331,8 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
             const users = await tx.user.createManyAndReturn({
               data: rowsAtLevel.map((row) => ({
                 name: row.name,
-                email: row.email,
+                // Saved lowercase: login matches the email exactly, and phones capitalise the first letter.
+                email: row.emailKey,
                 passwordHash: hashByEmail.get(row.emailKey),
                 role: row.role,
                 ...links(row),
