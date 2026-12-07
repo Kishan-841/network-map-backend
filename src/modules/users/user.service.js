@@ -18,6 +18,16 @@ const BULK_ROLE_ALIASES = {
   'TEAM LEADER': 'TEAM_LEADER',
   SALES_EXECUTIVE: 'SALES_EXECUTIVE',
   'SALES EXECUTIVE': 'SALES_EXECUTIVE',
+  // Technicians' team (7 Dec 2026, spec 2026-12-07-technician-bulk-import-design).
+  AREA_HEAD: 'AREA_HEAD',
+  'AREA HEAD': 'AREA_HEAD',
+  TECHNICIAN: 'TECHNICIAN',
+}
+// Who each role reports to in a bulk sheet (absent → reports to no one).
+const BULK_REPORTS_TO = {
+  TEAM_LEADER: { role: 'SALES_MANAGER', label: 'sales manager' },
+  SALES_EXECUTIVE: { role: 'TEAM_LEADER', label: 'team leader' },
+  TECHNICIAN: { role: 'AREA_HEAD', label: 'area head' },
 }
 const BULK_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -197,6 +207,9 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
           role: BULK_ROLE_ALIASES[(r.role ?? '').trim().toUpperCase()] ?? null,
           reportsTo,
           reportsToKey: reportsTo.toLowerCase(),
+          // Trimmed, blank-free, deduped case-insensitively.
+          zoneNames: [...new Map((r.zoneNames ?? []).map((z) => z.trim()).filter(Boolean).map((z) => [z.toLowerCase(), z])).values()],
+          zoneIds: [],
         }
       })
 
@@ -209,10 +222,30 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
         if (row.password.length < 8 || !/[a-zA-Z]/.test(row.password) || !/[0-9]/.test(row.password))
           push(row.rowNo, row.email, 'Password needs at least 8 characters, a letter and a number')
         if (!row.role)
-          push(row.rowNo, row.email, `Role "${row.roleRaw}" must be Sales manager, Team leader or Sales executive`)
+          push(row.rowNo, row.email, `Role "${row.roleRaw}" must be Sales manager, Team leader, Sales executive, Area head or Technician`)
         if (row.emailKey) {
           if (sheetByEmail.has(row.emailKey)) push(row.rowNo, row.email, 'This email appears more than once in the file')
           else sheetByEmail.set(row.emailKey, row)
+        }
+      }
+
+      // Reports-to given as a NAME (no "@"), as people write it in real sheets ("NIKHIL MAZIRE"):
+      // match it, ignoring case and extra spaces, to exactly one person of the role this row
+      // reports to — in the sheet or already in the system — and carry on with their email.
+      const nameKey = (v) => String(v ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+      const byName = norm.filter((r) => r.reportsTo && !r.reportsTo.includes('@') && BULK_REPORTS_TO[r.role])
+      if (byName.length) {
+        const wanted = [...new Set(byName.map((r) => BULK_REPORTS_TO[r.role].role))]
+        const known = await prisma.user.findMany({ where: { role: { in: wanted }, isActive: true }, select: { name: true, email: true, role: true } })
+        const people = [...norm.filter((r) => r.emailKey).map((r) => ({ name: r.name, email: r.emailKey, role: r.role })), ...known]
+        for (const row of byName) {
+          const { role: need, label } = BULK_REPORTS_TO[row.role]
+          const hits = [...new Set(people.filter((u) => u.role === need && nameKey(u.name) === nameKey(row.reportsTo)).map((u) => u.email.toLowerCase()))]
+          if (hits.length === 1) row.reportsToKey = hits[0]
+          else if (hits.length > 1) {
+            push(row.rowNo, row.email, `Reports-to "${row.reportsTo}" matches more than one ${label} — use their email`)
+            row.reportsToAmbiguous = true
+          }
         }
       }
 
@@ -232,19 +265,33 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
           push(row.rowNo, row.email, 'A user with this email already exists')
       }
 
+      // Zones by name, for roles that hold zones; other roles ignore the column. An area head
+      // needs at least one (with none they would see nothing).
+      const zoneIdByName = new Map((await zoneRepository.list()).map((z) => [z.name.trim().toLowerCase(), z.id]))
+      for (const row of norm) {
+        if (!ZONE_ROLES.includes(row.role)) continue
+        for (const name of row.zoneNames) {
+          const id = zoneIdByName.get(name.toLowerCase())
+          if (id) row.zoneIds.push(id)
+          else push(row.rowNo, row.email, `Zone "${name}" not found`)
+        }
+        if (row.role === 'AREA_HEAD' && !row.zoneNames.length) push(row.rowNo, row.email, 'An area head needs at least one zone')
+      }
+
       // Resolve who each row reports to (sheet first, then an existing user) and
-      // check the referenced role. Managers report to no one.
+      // check the referenced role. Managers and area heads report to no one.
       const roleFor = (key) => sheetByEmail.get(key)?.role ?? existingByEmail.get(key)?.role ?? null
       for (const row of norm) {
-        if (!row.role || row.role === 'SALES_MANAGER') continue
-        const need = row.role === 'TEAM_LEADER' ? 'SALES_MANAGER' : 'TEAM_LEADER'
-        const label = need === 'SALES_MANAGER' ? 'sales manager' : 'team leader'
+        const rule = BULK_REPORTS_TO[row.role]
+        if (!rule) continue
+        const { role: need, label } = rule
+        if (row.reportsToAmbiguous) continue
         if (!row.reportsTo) {
           push(row.rowNo, row.email, `Reports to (${label} email) is required`)
         } else {
           const refRole = roleFor(row.reportsToKey)
           if (!refRole) push(row.rowNo, row.email, `Reports-to "${row.reportsTo}" is not in the file or the system`)
-          else if (refRole !== need) push(row.rowNo, row.email, `Reports-to "${row.reportsTo}" must be a ${label}`)
+          else if (refRole !== need) push(row.rowNo, row.email, `Reports-to "${row.reportsTo}" must be ${/^[aeiou]/.test(label) ? 'an' : 'a'} ${label}`)
         }
       }
 
@@ -252,6 +299,18 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
         errors.sort((a, b) => a.row - b.row)
         return { created: [], errors }
       }
+
+      // Existing area heads a zone-less technician points at: their zones, read once.
+      const headIds = norm
+        .filter((r) => r.role === 'TECHNICIAN' && !r.zoneIds.length && !sheetByEmail.has(r.reportsToKey))
+        .map((r) => existingByEmail.get(r.reportsToKey)?.id)
+        .filter(Boolean)
+      const existingHeadZones = new Map(
+        (headIds.length
+          ? await prisma.user.findMany({ where: { id: { in: headIds } }, select: { email: true, assignedZones: { select: { id: true } } } })
+          : []
+        ).map((u) => [u.email.toLowerCase(), u.assignedZones.map((z) => z.id)]),
+      )
 
       // All valid — hash outside the transaction, on worker threads: 500
       // bcrypt hashes on the main thread froze the whole API for ~32 s.
@@ -272,7 +331,8 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
             const users = await tx.user.createManyAndReturn({
               data: rowsAtLevel.map((row) => ({
                 name: row.name,
-                email: row.email,
+                // Saved lowercase: login matches the email exactly, and phones capitalise the first letter.
+                email: row.emailKey,
                 passwordHash: hashByEmail.get(row.emailKey),
                 role: row.role,
                 ...links(row),
@@ -287,6 +347,19 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
             const leader = idByEmail.get(row.reportsToKey)
             return { managerId: leader.managerId ?? null, teamLeaderId: leader.id }
           })
+          await insert(byRole('AREA_HEAD'), () => ({ managerId: null, teamLeaderId: null }))
+          await insert(byRole('TECHNICIAN'), (row) => ({ managerId: idByEmail.get(row.reportsToKey).id, teamLeaderId: null }))
+
+          // Zones: the sheet's, or — for a technician with none — their area head's (sheet row or existing account).
+          const zonesOf = (row) => {
+            if (row.zoneIds.length || row.role !== 'TECHNICIAN') return row.zoneIds
+            return sheetByEmail.get(row.reportsToKey)?.zoneIds ?? existingHeadZones.get(row.reportsToKey) ?? []
+          }
+          const idOf = new Map(out.map((u) => [u.email.toLowerCase(), u.id]))
+          for (const row of norm) {
+            const ids = [...new Set(zonesOf(row))]
+            if (ids.length) await tx.user.update({ where: { id: idOf.get(row.emailKey) }, data: { assignedZones: { connect: ids.map((id) => ({ id })) } } })
+          }
           return out
         },
         { timeout: 30000 },
