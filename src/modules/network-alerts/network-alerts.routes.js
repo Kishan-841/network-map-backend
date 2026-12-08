@@ -4,8 +4,10 @@ import { requireAuth } from '../../middleware/auth.js'
 import { validateQuery } from '../../middleware/validate.js'
 import { getPortalClient } from '../../lib/network-alerts/portal-client.js'
 import { createNetworkAlertsService } from './network-alerts.service.js'
+import { createFlapsService } from './flaps.service.js'
 
 const service = createNetworkAlertsService({ client: getPortalClient() })
+const flaps = createFlapsService({ client: getPortalClient() })
 
 /** The OLT portal's incidents, linked to our customers / buildings / POPs (spec 2026-12-04). ADMIN only, read-only. */
 export const networkAlertRoutes = Router()
@@ -38,4 +40,10 @@ networkAlertRoutes.get(
   wrap((req) => service.list(req.user, { ...req.validatedQuery, page: req.validatedQuery.page ?? 1, pageSize: req.validatedQuery.pageSize ?? 30 })),
 )
 networkAlertRoutes.get('/count', wrap((req) => service.count(req.user)))
+// Flapping ONUs / MACs, live from the portal (spec 2026-12-08). Before '/:id', which would swallow it.
+networkAlertRoutes.get(
+  '/flaps',
+  validateQuery(z.object({ type: z.enum(['onu', 'mac']).optional() })),
+  wrap((req) => flaps.list(req.user, { type: req.validatedQuery.type ?? 'onu' })),
+)
 networkAlertRoutes.get('/:id', wrap((req) => service.get(req.user, req.params.id)))

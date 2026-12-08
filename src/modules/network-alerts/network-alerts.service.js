@@ -25,7 +25,7 @@ const CUSTOMER_SELECT = {
   building: { select: { id: true, buildingName: true, latitude: true, longitude: true, zone: { select: { name: true } } } },
 }
 
-async function linker(rows) {
+export async function linker(rows) {
   const usernames = [...new Set(rows.flatMap((r) => r.customerUsernames))]
   const ips = [...new Set(rows.map((r) => r.oltIp).filter(Boolean))]
   const [customers, olts] = await Promise.all([

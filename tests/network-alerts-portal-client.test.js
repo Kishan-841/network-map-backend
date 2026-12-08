@@ -85,4 +85,26 @@ describe('OLT portal client', () => {
     const html = client([LOGIN, { ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token <') }, headers: new Map() }])
     await expect(html.c.listIncidents('open')).rejects.toBeInstanceOf(PortalError)
   })
+
+  // Flapping ONUs / MACs (spec 2026-12-08-olt-flapping-design): the portal page's own call.
+  it('listFlaps asks /flaps for one type over 24 h', async () => {
+    const { c, calls } = client([LOGIN, json(200, [])])
+    await c.listFlaps('mac')
+    const last = calls.at(-1)
+    expect(last.url.endsWith('/flaps?type=mac&hours=24')).toBe(true)
+    expect(last.method).toBe('GET')
+  })
+
+  it('listFlaps refuses a type other than onu or mac', async () => {
+    const { c, calls } = client([LOGIN, json(200, [])])
+    await expect(c.listFlaps('x')).rejects.toBeInstanceOf(PortalError)
+    expect(calls.some((x) => x.url.includes('/flaps'))).toBe(false)
+  })
+
+  it('listFlaps fails on an answer that is not a list', async () => {
+    const bad = client([LOGIN, json(200, { message: 'maintenance' })])
+    await expect(bad.c.listFlaps('onu')).rejects.toBeInstanceOf(PortalError)
+    const ok = client([LOGIN, json(200, { items: [{ onu_id: 1 }] })])
+    expect(await ok.c.listFlaps('onu')).toEqual([{ onu_id: 1 }])
+  })
 })
