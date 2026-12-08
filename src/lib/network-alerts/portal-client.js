@@ -82,6 +82,11 @@ export function createPortalClient({ url, username, password, fetchImpl = global
     async listOlts() {
       return list(await get('/olts')).map((o) => ({ id: o.id, name: o.name ?? null, mgmtIp: o.mgmt_ip ?? null }))
     },
+    /** Flapping ONUs or MACs over the last 24 h ('onu' | 'mac'), as the portal's Flapping page asks (spec 2026-12-08). */
+    async listFlaps(type) {
+      if (type !== 'onu' && type !== 'mac') throw new PortalError('Unknown flap type')
+      return list(await get(`/flaps?type=${type}&hours=24`))
+    },
   }
 }
 
