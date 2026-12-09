@@ -2,7 +2,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { prisma } from '../src/lib/prisma.js'
 import { createSalesDashboardService } from '../src/modules/sales-dashboard/sales-dashboard.service.js'
 
-// Spec 2026-12-09-sales-activation-dashboard §5–§6. Rows: users @sa-test.local, activations TST-SA-V*.
+// Spec 2026-12-09-sales-activation-dashboard §5–§6. Rows: users @sa-test.local, activations TST-SA-V*. Sales-person names
+// here ("Svcravi Patil") must not appear in other files: activations of every file share the month.
 const NOW = new Date('2026-12-09T08:00:00Z') // 9 Dec 13:30 IST
 const service = createSalesDashboardService({ now: () => NOW })
 const EMAIL = { endsWith: '@sa-test.local' }
@@ -38,13 +39,13 @@ beforeAll(async () => {
   u.gone = await mk('gone', 'SALES_EXECUTIVE', 'Gone Guy', { managerId: u.sm.id, teamLeaderId: u.tl.id, isActive: false })
   u.tl2 = await mk('tl2', 'TEAM_LEADER', 'Other Leader')
   u.surveyor = await mk('surv', 'SURVEYOR', 'SA Surveyor')
-  await activation(1, '2026-12-02T05:00:00Z', 'RAVI  patil')
-  await activation(2, '2026-12-02T09:00:00Z', 'Ravi Patil')
-  await activation(3, '2026-12-05T05:00:00Z', 'Ravi Patil')
+  await activation(1, '2026-12-02T05:00:00Z', 'SVCRAVI  patil')
+  await activation(2, '2026-12-02T09:00:00Z', 'Svcravi Patil')
+  await activation(3, '2026-12-05T05:00:00Z', 'Svcravi Patil')
   await activation(4, '2026-12-06T05:00:00Z', null)
   await activation(5, '2026-12-07T05:00:00Z', 'TL Self Sale')
-  await activation(6, '2026-11-20T05:00:00Z', 'Ravi Patil')
-  await service.setSynnefoName(actor(u.admin), { userId: u.se1.id, synnefoName: 'Ravi Patil' })
+  await activation(6, '2026-11-20T05:00:00Z', 'Svcravi Patil')
+  await service.setSynnefoName(actor(u.admin), { userId: u.se1.id, synnefoName: 'Svcravi Patil' })
   await service.setSynnefoName(actor(u.admin), { userId: u.tl.id, synnefoName: 'TL Self Sale' })
   await service.setTarget(actor(u.admin), { userId: u.se1.id, month: '2026-12', activations: 25 })
 })
@@ -94,9 +95,9 @@ describe('sales dashboard', () => {
     expect(mine.map((a) => a.username)).toEqual(['TST-SA-V4'])
   })
   it('a name held by someone else: 409 without hand-over; with it, credit splits at now', async () => {
-    await expect(service.setSynnefoName(actor(u.admin), { userId: u.se2.id, synnefoName: 'ravi patil' })).rejects.toMatchObject({ status: 409 })
-    await service.setSynnefoName(actor(u.admin), { userId: u.se2.id, synnefoName: 'ravi patil', handOver: true })
-    await activation(7, '2026-12-09T09:00:00Z', 'Ravi Patil') // after the hand-over instant (NOW)
+    await expect(service.setSynnefoName(actor(u.admin), { userId: u.se2.id, synnefoName: 'svcravi patil' })).rejects.toMatchObject({ status: 409 })
+    await service.setSynnefoName(actor(u.admin), { userId: u.se2.id, synnefoName: 'svcravi patil', handOver: true })
+    await activation(7, '2026-12-09T09:00:00Z', 'Svcravi Patil') // after the hand-over instant (NOW)
     expect((await service.dashboard(actor(u.se1), { month: '2026-12' })).achieved).toBe(3)
     expect((await service.dashboard(actor(u.se2), { month: '2026-12' })).achieved).toBe(1)
     expect((await service.synnefoNames(actor(u.admin), { userId: u.se1.id })).current).toBeNull()
