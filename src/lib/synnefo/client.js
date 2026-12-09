@@ -161,6 +161,15 @@ export function createSynnefoClient({
 
   /** One request, following same-origin redirects (as GET) up to MAX_HOPS. */
   async function request(url, method = 'GET', body, { urgent = false } = {}) {
+    // Every first hop too, not only redirects: links come from Synnefo's own pages, and the session cookie must
+    // never be sent anywhere else (security review, 9 Dec 2026).
+    let first
+    try {
+      first = new URL(url)
+    } catch {
+      throw new SynnefoRequestError()
+    }
+    if (first.origin !== new URL(base).origin) throw new SynnefoRequestError()
     let target = url
     let verb = method
     let payload = body

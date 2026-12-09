@@ -399,6 +399,13 @@ describe('synnefo client — activation details', () => {
     await expect(client.fetchActivationDetails({ from: '2026-12-09', to: '2026-12-09' })).rejects.toBeInstanceOf(SynnefoLoginError)
   })
 
+  it('never follows a link to another site (the session cookie must not leave Synnefo)', async () => {
+    const offSite = `<table><thead><tr><th>Activation Count</th></tr></thead><tbody><tr><td>Total = <a href="https://evil.test/steal">3</a></td></tr></tbody></table>`
+    const { client, calls } = make([...login(), ...discover(), res(offSite), res('should not be fetched')])
+    await expect(client.fetchActivationDetails({ from: '2026-12-09', to: '2026-12-09' })).rejects.toBeInstanceOf(SynnefoRequestError)
+    expect(calls.some((c) => c.url.startsWith('https://evil.test'))).toBe(false)
+  })
+
   it('a report without the Users Activation tab is a layout error', async () => {
     const { client } = make([...login(), res('<a href="/X">Users Renewal</a>')])
     await expect(client.fetchActivationDetails({ from: '2026-12-09', to: '2026-12-09' })).rejects.toBeInstanceOf(SynnefoLayoutError)
