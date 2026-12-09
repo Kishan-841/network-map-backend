@@ -182,6 +182,11 @@ model User {
   surveysDecided       SocietySurvey[]   @relation("SocietySurveyDecidedBy")
   buildingWingsCreated BuildingWing[]    @relation("BuildingWingCreatedBy")
   customersCreated     Customer[]        @relation("CustomerCreatedBy")
+  /// Sales activation dashboard (spec 2026-12-09): the Synnefo sales-person names this user held, and targets.
+  synnefoNameClaims       SynnefoNameClaim[]   @relation("SynnefoNameClaimOf")
+  synnefoNameClaimsSet    SynnefoNameClaim[]   @relation("SynnefoNameClaimSetBy")
+  salesTargets            SalesTarget[]        @relation("SalesTargetOf")
+  salesTargetsSet         SalesTarget[]        @relation("SalesTargetSetBy")
 }
 
 /// One row per pincode an acquisition agent covers (within one city).
@@ -2069,4 +2074,72 @@ model OltIncident {
   @@index([state, cause])
   @@index([openedAt])
   @@index([resolvedAt])
+}
+
+/// One activation as Synnefo's Users Activation report lists it (spec 2026-12-09-sales-activation-dashboard).
+/// Copied every 15 min (yesterday + today) and nightly (the month). Credit is worked out when read:
+/// salesPersonKey against SynnefoNameClaim.nameKey within the claim's time window.
+model SynnefoActivation {
+  id              String    @id @default(cuid())
+  username        String
+  activatedAt     DateTime
+  operatorName    String?
+  zone            String?
+  customerName    String?
+  mobile          String?
+  planName        String?
+  sellingPrice    Decimal?  @db.Decimal(10, 2)
+  /// Plan price WITHOUT GST — revenue is the sum of this.
+  planPrice       Decimal?  @db.Decimal(10, 2)
+  sgst            Decimal?  @db.Decimal(10, 2)
+  cgst            Decimal?  @db.Decimal(10, 2)
+  /// Raw "Sales Person" text; null when blank in Synnefo.
+  salesPerson     String?
+  /// nameKey(salesPerson): lower-case, trimmed, single spaces.
+  salesPersonKey  String?
+  expiresAt       DateTime?
+  activatedBy     String?
+  addedBy         String?
+  productName     String?
+  serialNumber    String?
+  securityDeposit String?
+  firstSeenAt     DateTime  @default(now())
+  syncedAt        DateTime
+
+  @@unique([username, activatedAt])
+  @@index([activatedAt])
+  @@index([salesPersonKey, activatedAt])
+}
+
+/// Who held a Synnefo sales-person name, and when. Activations are credited to the claim whose window
+/// [validFrom, validTo) holds their activatedAt, so handing a name over never moves earlier months.
+model SynnefoNameClaim {
+  id          String    @id @default(cuid())
+  userId      String
+  user        User      @relation("SynnefoNameClaimOf", fields: [userId], references: [id], onDelete: Cascade)
+  synnefoName String
+  nameKey     String
+  validFrom   DateTime
+  /// null = held now.
+  validTo     DateTime?
+  setById     String
+  setBy       User      @relation("SynnefoNameClaimSetBy", fields: [setById], references: [id])
+  createdAt   DateTime  @default(now())
+
+  @@index([nameKey])
+  @@index([userId])
+}
+
+/// A sales user's activation target for one IST calendar month ("YYYY-MM"), set by an ADMIN.
+model SalesTarget {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation("SalesTargetOf", fields: [userId], references: [id], onDelete: Cascade)
+  month       String
+  activations Int
+  setById     String
+  setBy       User     @relation("SalesTargetSetBy", fields: [setById], references: [id])
+  updatedAt   DateTime @updatedAt
+
+  @@unique([userId, month])
 }
