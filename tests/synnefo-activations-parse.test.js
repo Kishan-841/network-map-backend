@@ -84,6 +84,11 @@ describe('report navigation', () => {
       <tfoot><tr><td></td><td></td><td></td><td>Total = <a href="/foot&amp;t=1">4</a></td><td>Total = <a href="/lead">3</a></td></tr></tfoot></table>`
     expect(findTotalLink(html)).toEqual({ href: '/foot&t=1', total: 4 })
   })
+  it('no Total row at all is not "zero" (it may be on another summary page) → null (review I3)', () => {
+    const html = summaryPage(5).replace(/<tr><td><\/td><td><\/td><td><\/td><td>Total = [\s\S]*?<\/tr>/, '')
+    expect(html).not.toMatch(/Total =/)
+    expect(findTotalLink(html)).toBeNull()
+  })
   it('a zero total has no link', () => {
     expect(findTotalLink(summaryPage(0))).toEqual({ href: null, total: 0 })
   })

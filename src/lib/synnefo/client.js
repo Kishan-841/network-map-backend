@@ -13,7 +13,7 @@
  */
 import { parseEnquiryGrid } from './enquiries-parse.js'
 import { env } from '../../config/env.js'
-import { findTabLink, findTotalLink, parseActivationDetails, parseRangeForm } from './activations-parse.js'
+import { findTabLink, findTotalLink, nextPageLink, parseActivationDetails, parseRangeForm } from './activations-parse.js'
 import { SynnefoLayoutError, SynnefoLoginError, SynnefoRequestError } from './errors.js'
 import { parseComplaintGrid, parseComplaintRemarks } from './complaints-parse.js'
 import { findLinks, isLoginPage, parseGrid, parseLoginForm } from './parse.js'
@@ -516,6 +516,8 @@ export function createSynnefoClient({
   const isDay = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) &&
     new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d
   const MAX_DETAIL_PAGES = 200
+/** Operator summary pages to look through for the Total row (25 operators a page). */
+const MAX_SUMMARY_PAGES = 20
 
   /**
    * Every activation Synnefo lists for the IST days [from, to], with the summary's total (the prune guard
@@ -530,7 +532,17 @@ export function createSynnefoClient({
       url.searchParams.set('yt0', 'Show')
       const summary = checked(await request(url.toString()))
       if (typeof summary === 'symbol') return summary
-      const totalLink = findTotalLink(summary)
+      // The operator summary may be paged; its Total row can sit on a later page (review I3). No Total anywhere is a
+      // layout change, never "nothing to read" — that would let a whole-month pass store nothing and report OK.
+      let totalLink = findTotalLink(summary)
+      let summaryPage = summary
+      for (let hop = 0; !totalLink && hop < MAX_SUMMARY_PAGES; hop++) {
+        const more = nextPageLink(summaryPage)
+        if (!more) break
+        summaryPage = checked(await request(new URL(more, url).toString()))
+        if (typeof summaryPage === 'symbol') return summaryPage
+        totalLink = findTotalLink(summaryPage)
+      }
       if (!totalLink) throw new SynnefoLayoutError()
       if (!totalLink.href) return { rows: [], total: totalLink.total }
       const rows = []

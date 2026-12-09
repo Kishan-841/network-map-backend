@@ -367,6 +367,22 @@ describe('synnefo client — activation details', () => {
     expect(calls.at(-1).url.startsWith(`${BASE}/RANGE?`)).toBe(true)
   })
 
+  it('a summary paged by operator: follows it to the page with the Total (review I3)', async () => {
+    const page1 = `<table><thead><tr><th>Sr.no</th><th>Operator Name</th><th>Activation Count</th></tr></thead><tbody><tr><td>1</td><td>OP</td><td><a href="/op">2</a></td></tr></tbody></table>
+      <ul><li class="next"><a href="/RANGE?page=2">Next</a></li></ul>`
+    const { client, calls } = make([...login(), ...discover(), res(page1), res(summary(1)), res(detail(['q']))])
+    const out = await client.fetchActivationDetails({ from: '2026-11-01', to: '2026-11-30' })
+    expect(out).toMatchObject({ total: 1 })
+    expect(out.rows.map((r) => r.username)).toEqual(['q'])
+    expect(calls.some((c) => c.url === `${BASE}/RANGE?page=2`)).toBe(true)
+  })
+
+  it('no Total row anywhere is a layout error, never "nothing to read" (review I3)', async () => {
+    const noTotal = `<table><thead><tr><th>Sr.no</th><th>Operator Name</th><th>Activation Count</th></tr></thead><tbody><tr><td>1</td><td>OP</td><td><a href="/op">2</a></td></tr></tbody></table>`
+    const { client } = make([...login(), ...discover(), res(noTotal)])
+    await expect(client.fetchActivationDetails({ from: '2026-11-01', to: '2026-11-30' })).rejects.toBeInstanceOf(SynnefoLayoutError)
+  })
+
   it('reuses the discovered form for the next range', async () => {
     const { client, calls } = make([...login(), ...discover(), res(summary(0)), res(summary(0))])
     await client.fetchActivationDetails({ from: '2026-12-08', to: '2026-12-09' })

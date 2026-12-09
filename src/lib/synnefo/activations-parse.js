@@ -74,7 +74,17 @@ export function findTotalLink(html) {
     const a = /<a\b[^>]*>/i.exec(cell)
     return { href: total > 0 && a ? attr(a[0], 'href') : null, total }
   }
-  return { href: null, total: 0 }
+  // No "Total =" row on this page: NOT zero — the operator summary may be paged and carry it elsewhere (review I3).
+  return null
+}
+
+/** The pager's "next" link (detail list or operator summary), or null on the last page. */
+export function nextPageLink(html) {
+  const nextLi = /<li\b[^>]*class\s*=\s*["'][^"']*\bnext\b[^"']*["'][^>]*>([\s\S]*?)<\/li>/i.exec(html)
+  const hidden = nextLi && /class\s*=\s*["'][^"']*\bhidden\b/i.test(nextLi[0].slice(0, nextLi[0].indexOf('>') + 1))
+  const a = nextLi && !hidden ? /<a\b[^>]*>/i.exec(nextLi[1]) : null
+  const next = a ? attr(a[0], 'href') : null
+  return next && next !== '#' ? next : null
 }
 
 /**
@@ -113,9 +123,5 @@ export function parseActivationDetails(html) {
       securityDeposit: at('Security Deposit'),
     })
   }
-  const nextLi = /<li\b[^>]*class\s*=\s*["'][^"']*\bnext\b[^"']*["'][^>]*>([\s\S]*?)<\/li>/i.exec(html)
-  const hidden = nextLi && /class\s*=\s*["'][^"']*\bhidden\b/i.test(nextLi[0].slice(0, nextLi[0].indexOf('>') + 1))
-  const a = nextLi && !hidden ? /<a\b[^>]*>/i.exec(nextLi[1]) : null
-  const next = a ? attr(a[0], 'href') : null
-  return { rows, next: next && next !== '#' ? next : null }
+  return { rows, next: nextPageLink(html) }
 }
