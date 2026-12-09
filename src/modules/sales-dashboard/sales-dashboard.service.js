@@ -237,8 +237,9 @@ export function createSalesDashboardService({ now = () => new Date() } = {}) {
      * Give a user a Synnefo name (or clear it). A name another user holds needs `handOver`: theirs ends now and this
      * user's starts now, so earlier months stay with them. Otherwise the claim starts after any earlier holder's
      * (from the beginning of time when nobody held it), so setting a name credits that person's history.
+     * `mistake`: the user's current name was picked wrongly — it is removed outright (see below), not ended.
      */
-    async setSynnefoName(actor, { userId, synnefoName, handOver = false }) {
+    async setSynnefoName(actor, { userId, synnefoName, handOver = false, mistake = false }) {
       requireAdmin(actor)
       const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, role: true } })
       if (!user || !SALES_ROLES.has(user.role)) throw ApiError.badRequest('Synnefo names are for sales users')
@@ -252,7 +253,14 @@ export function createSalesDashboardService({ now = () => new Date() } = {}) {
           if (theirs && !handOver) throw ApiError.conflict(`This Synnefo name belongs to ${theirs.user.name}`)
           if (theirs) await tx.synnefoNameClaim.update({ where: { id: theirs.id }, data: { validTo: at } })
         }
-        if (mine) await tx.synnefoNameClaim.update({ where: { id: mine.id }, data: { validTo: at } })
+        if (mine && mistake) {
+          // The current name was a wrong pick (review I1): remove the claim as if it never was, and if it had been
+          // handed over from someone, give it back to them — otherwise its history would stay with the wrong person.
+          await tx.synnefoNameClaim.delete({ where: { id: mine.id } })
+          const before = await tx.synnefoNameClaim.findFirst({ where: { nameKey: mine.nameKey, userId: { not: userId }, validTo: mine.validFrom } })
+          const openNow = await tx.synnefoNameClaim.findFirst({ where: { nameKey: mine.nameKey, validTo: null } })
+          if (before && !openNow && before.userId !== userId) await tx.synnefoNameClaim.update({ where: { id: before.id }, data: { validTo: null } })
+        } else if (mine) await tx.synnefoNameClaim.update({ where: { id: mine.id }, data: { validTo: at } })
         if (!key) return { current: null }
         const earlier = await tx.synnefoNameClaim.findFirst({
           where: { nameKey: key, userId: { not: userId }, validTo: { not: null } },

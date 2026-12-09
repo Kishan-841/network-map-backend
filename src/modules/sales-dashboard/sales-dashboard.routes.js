@@ -42,9 +42,9 @@ salesDashboardRoutes.patch(
   '/users/:id/synnefo-name',
   adminOnly,
   audit('User', 'SynnefoName', {
-    describe: (req) => `Synnefo name for user ${req.params.id} ${req.body?.synnefoName ? `set to '${req.body.synnefoName}'${req.body?.handOver ? ' (handed over)' : ''}` : 'cleared'}`,
+    describe: (req) => `Synnefo name for user ${req.params.id} ${req.body?.synnefoName ? `set to '${req.body.synnefoName}'${req.body?.handOver ? ' (handed over)' : ''}` : 'cleared'}${req.body?.mistake ? ' — previous name removed as a mistake' : ''}`,
   }),
-  validateBody(z.object({ synnefoName: z.string().trim().min(1).max(80).nullable(), handOver: z.boolean().optional() })),
+  validateBody(z.object({ synnefoName: z.string().trim().min(1).max(80).nullable(), handOver: z.boolean().optional(), mistake: z.boolean().optional() })),
   wrap((req) => service.setSynnefoName(req.user, { userId: req.params.id, ...req.body })),
 )
 
