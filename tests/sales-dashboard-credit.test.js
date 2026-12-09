@@ -1,0 +1,59 @@
+import { describe, it, expect } from 'vitest'
+import { creditFor, dayCounts, monthBounds } from '../src/modules/sales-dashboard/credit.js'
+
+// Who gets credit for an activation (spec 2026-12-09-sales-activation-dashboard §5, §6.1).
+const act = (id, iso, salesPersonKey) => ({ id, activatedAt: new Date(iso), salesPersonKey })
+const claim = (userId, nameKey, from, to = null) => ({ userId, nameKey, validFrom: new Date(from), validTo: to ? new Date(to) : null })
+
+describe('creditFor', () => {
+  it('credit splits at the hand-over instant', () => {
+    const claims = [
+      claim('ravi', 'ravi patil', '1970-01-01T00:00:00Z', '2026-12-05T04:30:00Z'),
+      claim('priya', 'ravi patil', '2026-12-05T04:30:00Z'),
+    ]
+    const { byUser, unassigned } = creditFor([act('a', '2026-12-04T06:00:00Z', 'ravi patil'), act('b', '2026-12-06T06:00:00Z', 'ravi patil')], claims)
+    expect(byUser.get('ravi').map((a) => a.id)).toEqual(['a'])
+    expect(byUser.get('priya').map((a) => a.id)).toEqual(['b'])
+    expect(unassigned).toEqual([])
+  })
+  it('the hand-over instant itself belongs to the new holder', () => {
+    const claims = [claim('ravi', 'k', '1970-01-01T00:00:00Z', '2026-12-05T04:30:00Z'), claim('priya', 'k', '2026-12-05T04:30:00Z')]
+    expect(creditFor([act('x', '2026-12-05T04:30:00Z', 'k')], claims).byUser.get('priya')).toHaveLength(1)
+  })
+  it('blank or unclaimed sales person → unassigned', () => {
+    const { byUser, unassigned } = creditFor([act('a', '2026-12-04T06:00:00Z', null), act('b', '2026-12-04T06:00:00Z', 'nobody')], [claim('ravi', 'ravi patil', '1970-01-01T00:00:00Z')])
+    expect(byUser.size).toBe(0)
+    expect(unassigned.map((a) => a.id)).toEqual(['a', 'b'])
+  })
+  it('odd spacing and case in Synnefo still credit the holder (keys are normalized)', () => {
+    const { byUser } = creditFor([act('a', '2026-12-04T06:00:00Z', 'madhav jalba more')], [claim('m', 'madhav jalba more', '1970-01-01T00:00:00Z')])
+    expect(byUser.get('m')).toHaveLength(1)
+  })
+})
+
+describe('dayCounts', () => {
+  it('the current month counts only the days so far', () => {
+    const days = dayCounts([act('a', '2026-12-03T06:00:00Z', 'k'), act('b', '2026-12-03T07:00:00Z', 'k')], '2026-12', '2026-12-09')
+    expect(days).toHaveLength(9)
+    expect(days[2]).toEqual({ day: '2026-12-03', count: 2 })
+    expect(days[0]).toEqual({ day: '2026-12-01', count: 0 })
+  })
+  it('a past month counts all its days', () => {
+    expect(dayCounts([], '2026-11', '2026-12-09')).toHaveLength(30)
+  })
+  it('the 1st of the month has one day', () => {
+    expect(dayCounts([], '2026-12', '2026-12-01')).toHaveLength(1)
+  })
+  it('uses the IST day (23:30 IST on the 3rd is the 3rd)', () => {
+    const days = dayCounts([act('a', '2026-12-03T18:00:00Z', 'k')], '2026-12', '2026-12-09')
+    expect(days[2].count).toBe(1)
+  })
+})
+
+describe('monthBounds', () => {
+  it('is the IST month', () => {
+    const b = monthBounds('2026-12')
+    expect(b.gte.toISOString()).toBe('2026-11-30T18:30:00.000Z')
+    expect(b.lt.toISOString()).toBe('2026-12-31T18:30:00.000Z')
+  })
+})
