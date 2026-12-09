@@ -51,8 +51,11 @@ function biggestTable(html) {
   const thead = /<thead\b[\s\S]*?<\/thead>/i.exec(table)?.[0] ?? ''
   const headRow = /<tr\b[^>]*>([\s\S]*?)<\/tr>/i.exec(thead)?.[1] ?? ''
   const headers = [...headRow.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/gi)].map((m) => cleanText(m[1]))
-  const tbody = /<tbody\b[\s\S]*?<\/tbody>/i.exec(table)?.[0] ?? ''
-  const rows = [...tbody.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map((tr) => [...tr[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((m) => m[1]))
+  // Body rows, then footer rows: Synnefo puts its "Total = N" row in <tfoot> (checked live 9 Dec 2026).
+  const sections = ['tbody', 'tfoot'].map((tag) => new RegExp(`<${tag}\\b[\\s\\S]*?<\\/${tag}>`, 'i').exec(table)?.[0] ?? '')
+  const rows = sections.flatMap((part) =>
+    [...part.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map((tr) => [...tr[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((m) => m[1])),
+  )
   return { headers, rows }
 }
 

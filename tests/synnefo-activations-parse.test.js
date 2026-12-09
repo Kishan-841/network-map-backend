@@ -78,6 +78,12 @@ describe('report navigation', () => {
   it('finds the Activation Count total link and its number', () => {
     expect(findTotalLink(summaryPage(4))).toEqual({ href: '/tot&a=1', total: 4 })
   })
+  it('finds the total in the table footer, where Synnefo really puts it (checked live 9 Dec)', () => {
+    const html = `<table><thead><tr><th>Sr.no</th><th>User Type</th><th>Operator Name</th><th>Activation Count</th><th>Lead Activation Count</th></tr></thead>
+      <tbody><tr><td>1</td><td>operator</td><td>AHILYANAGAR</td><td><a href="/op1">2</a></td><td>2</td></tr></tbody>
+      <tfoot><tr><td></td><td></td><td></td><td>Total = <a href="/foot&amp;t=1">4</a></td><td>Total = <a href="/lead">3</a></td></tr></tfoot></table>`
+    expect(findTotalLink(html)).toEqual({ href: '/foot&t=1', total: 4 })
+  })
   it('a zero total has no link', () => {
     expect(findTotalLink(summaryPage(0))).toEqual({ href: null, total: 0 })
   })
