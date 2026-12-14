@@ -23,18 +23,39 @@ const wrap = (fn) => async (req, res, next) => {
 }
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Month must look like 2026-12').optional()
 const id = z.string().trim().min(1).max(64)
+const targetSetters = (req, _res, next) =>
+  next(['ADMIN', 'SALES_MANAGER', 'TEAM_LEADER'].includes(req.user?.role) ? undefined : ApiError.forbidden('Only an admin, sales manager or team leader can set targets'))
 const adminOnly = (req, _res, next) => next(req.user?.role === 'ADMIN' ? undefined : ApiError.forbidden('Only an admin can do that'))
 
 salesDashboardRoutes.get('/', validateQuery(z.object({ month, userId: id.optional() })), wrap((req) => service.dashboard(req.user, req.validatedQuery)))
+salesDashboardRoutes.get('/summary', validateQuery(z.object({ month, userId: id.optional() })), wrap((req) => service.summary(req.user, req.validatedQuery)))
 salesDashboardRoutes.get('/team', validateQuery(z.object({ month, teamLeaderId: id.optional() })), wrap((req) => service.team(req.user, req.validatedQuery)))
 salesDashboardRoutes.get('/unassigned', validateQuery(z.object({ month })), wrap((req) => service.unassigned(req.user, req.validatedQuery)))
 salesDashboardRoutes.get('/synnefo-names', validateQuery(z.object({ userId: id })), wrap((req) => service.synnefoNames(req.user, req.validatedQuery)))
 
 salesDashboardRoutes.put(
   '/targets',
-  adminOnly,
-  audit('SalesTarget', 'Set', { describe: (req) => `Target ${req.body?.activations} for ${req.body?.month} set for user ${req.body?.userId}` }),
-  validateBody(z.object({ userId: id, month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/), activations: z.number().int().min(0).max(1000) })),
+  // Role gate and validation BEFORE the audit, so the System log only ever sees allowed roles and checked values.
+  targetSetters,
+  validateBody(
+    z.object({
+      userId: id,
+      month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+      activations: z.number().int().min(0).max(1000),
+      // ₹ before GST, paise at most; null clears it (spec 2026-12-14-sales-dashboard-tab).
+      revenue: z
+        .number()
+        .min(0)
+        .max(10_000_000)
+        .refine((n) => Math.abs(Math.round(n * 100) - n * 100) < 1e-6, 'At most 2 decimals')
+        .nullable()
+        .optional(),
+    }),
+  ),
+  audit('SalesTarget', 'Set', {
+    describe: (req) =>
+      `Target ${req.body?.activations}${req.body?.revenue != null ? ` / ₹${req.body.revenue}` : ''} for ${req.body?.month} set for user ${req.body?.userId}`,
+  }),
   wrap((req) => service.setTarget(req.user, req.body)),
 )
 

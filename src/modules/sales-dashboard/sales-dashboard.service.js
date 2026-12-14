@@ -66,10 +66,16 @@ export function createSalesDashboardService({ now = () => new Date(), customersF
     const [activations, claims, targets] = await Promise.all([
       prisma.synnefoActivation.findMany({ where: { activatedAt: monthBounds(month) }, orderBy: { activatedAt: 'desc' } }),
       prisma.synnefoNameClaim.findMany({ select: { userId: true, nameKey: true, validFrom: true, validTo: true } }),
-      prisma.salesTarget.findMany({ where: { month }, select: { userId: true, activations: true } }),
+      prisma.salesTarget.findMany({ where: { month }, select: { userId: true, activations: true, revenue: true } }),
     ])
     const { byUser, unassigned } = creditFor(activations, claims)
-    return { byUser, unassigned, targets: new Map(targets.map((t) => [t.userId, t.activations])) }
+    return {
+      byUser,
+      unassigned,
+      targets: new Map(targets.map((t) => [t.userId, t.activations])),
+      // Revenue targets (₹ before GST; spec 2026-12-14-sales-dashboard-tab) — only rows that have one.
+      revenueTargets: new Map(targets.filter((t) => t.revenue != null).map((t) => [t.userId, Number(t.revenue)])),
+    }
   }
 
   function stats(user, data, month, today, actor) {
@@ -79,6 +85,7 @@ export function createSalesDashboardService({ now = () => new Date(), customersF
       name: user.name,
       role: user.role,
       target: data.targets.get(user.id) ?? null,
+      revenueTarget: money(data.revenueTargets.get(user.id)),
       achieved: mine.length,
       revenue: sumRupees(mine),
       daysWithActivation: activeDays(mine),
@@ -98,11 +105,18 @@ export function createSalesDashboardService({ now = () => new Date(), customersF
       members: all,
       totals: {
         target: all.reduce((n, m) => n + (m.target ?? 0), 0),
+        revenueTarget: revenueTargetOf(all.map((m) => m.id), data),
         achieved: all.reduce((n, m) => n + m.achieved, 0),
         revenue: sumRupees(credited),
         daysWithActivation: activeDays(credited),
       },
     }
+  }
+
+  /** Sum of the revenue targets these people have, in paise to stay exact; null when none has one. */
+  function revenueTargetOf(ids, data) {
+    const set = ids.filter((id) => data.revenueTargets.has(id))
+    return set.length ? money(set.reduce((p, id) => p + Math.round(data.revenueTargets.get(id) * 100), 0) / 100) : null
   }
 
   /** A team leader's group: themselves + their executives. */
@@ -137,6 +151,7 @@ export function createSalesDashboardService({ now = () => new Date(), customersF
         user: { id: user.id, name: user.name, role: user.role },
         month,
         target: data.targets.get(user.id) ?? null,
+        revenueTarget: money(data.revenueTargets.get(user.id)),
         achieved: mine.length,
         revenue: sumRupees(mine),
         daysElapsed: days.length,
@@ -160,6 +175,46 @@ export function createSalesDashboardService({ now = () => new Date(), customersF
           activatedBy: a.activatedBy,
           customerId: customerOf.get(a.username) ?? null,
         })),
+      }
+    },
+
+    /**
+     * The Dashboard tab (spec 2026-12-14-sales-dashboard-tab): one person's month, or — for a TL / SM / ADMIN without
+     * userId — their whole scope summed (TL: self + executives; SM: everyone under them; ADMIN: every sales user), with
+     * activations per IST day for the graph. Targets are the sums of the targets that are set; null when none is.
+     */
+    async summary(actor, { month = thisMonth(), userId } = {}) {
+      requireSalesViewer(actor)
+      await checkMonth(month)
+      const people = await loadPeople()
+      const scope = scopeIds(actor, people)
+      const data = await monthData(month)
+      const today = istDay(now())
+      const alone = actor.role === 'SALES_EXECUTIVE' ? (userId ?? actor.id) : userId
+      let ids
+      if (alone) {
+        const user = people.find((p) => p.id === alone)
+        if (!user || (scope && !scope.has(user.id))) throw ApiError.notFound('Sales user not found')
+        ids = [user.id]
+      } else {
+        // Like the team page: people who left show only if they sold or had a target this month.
+        ids = people
+          .filter((p) => (!scope || scope.has(p.id)) && (p.isActive || data.byUser.has(p.id) || data.targets.has(p.id)))
+          .map((p) => p.id)
+      }
+      const rows = ids.flatMap((id) => data.byUser.get(id) ?? [])
+      const withTarget = ids.filter((id) => data.targets.has(id))
+      return {
+        month,
+        scope: alone ? 'person' : 'team',
+        userId: alone ?? null,
+        achieved: rows.length,
+        revenue: sumRupees(rows),
+        target: withTarget.length ? withTarget.reduce((n, id) => n + data.targets.get(id), 0) : null,
+        revenueTarget: revenueTargetOf(ids, data),
+        targetsSet: withTarget.length,
+        people: ids.length,
+        days: dayCounts(rows, month, today),
       }
     },
 
@@ -201,17 +256,26 @@ export function createSalesDashboardService({ now = () => new Date(), customersF
       }))
     },
 
-    async setTarget(actor, { userId, month, activations }) {
-      requireAdmin(actor)
+    /**
+     * A month's target: activations and (optional) revenue ₹ before GST. ADMIN sets anyone's; an SM or TL sets the
+     * targets of people in their team, never their own (spec 2026-12-14-sales-dashboard-tab). `revenue` undefined keeps
+     * the saved value, null clears it.
+     */
+    async setTarget(actor, { userId, month, activations, revenue }) {
+      if (!['ADMIN', 'SALES_MANAGER', 'TEAM_LEADER'].includes(actor?.role)) throw ApiError.forbidden('Only an admin, sales manager or team leader can set targets')
+      if (actor.role !== 'ADMIN' && userId === actor.id) throw ApiError.forbidden('Your own target is set by your manager or an admin')
       if (!MONTH_RE.test(month ?? '')) throw ApiError.badRequest('Month must look like 2026-12')
-      const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } })
-      if (!user || !SALES_ROLES.has(user.role)) throw ApiError.badRequest('Targets are for sales users')
-      return prisma.salesTarget.upsert({
+      const people = await loadPeople()
+      const scope = scopeIds(actor, people)
+      if (!people.some((p) => p.id === userId) || (scope && !scope.has(userId))) throw ApiError.notFound('Sales user not found')
+      const rev = revenue === undefined ? {} : { revenue }
+      const row = await prisma.salesTarget.upsert({
         where: { userId_month: { userId, month } },
-        create: { userId, month, activations, setById: actor.id },
-        update: { activations, setById: actor.id },
-        select: { userId: true, month: true, activations: true },
+        create: { userId, month, activations, setById: actor.id, ...rev },
+        update: { activations, setById: actor.id, ...rev },
+        select: { userId: true, month: true, activations: true, revenue: true },
       })
+      return { ...row, revenue: money(row.revenue) }
     },
 
     async synnefoNames(actor, { userId }) {
