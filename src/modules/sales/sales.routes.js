@@ -6,6 +6,7 @@ import {
   assignBuildingsSchema,
   historyQuerySchema,
   searchBuildingsQuerySchema,
+  visitSearchQuerySchema,
   checkInSchema,
   visitActivitySchema,
   activityImageSchema,
@@ -34,6 +35,8 @@ salesRoutes.get('/buildings', SALES_ANY, salesController.myBuildings)
 // Buildings for the map: manager/admin see the whole registry (each tagged
 // whether it's assigned within their team); a leader/executive see only theirs.
 salesRoutes.get('/map-buildings', SALES_ANY, salesController.mapBuildings)
+// Daily activities: any approved building to visit (11 Dec 2026).
+salesRoutes.get('/visit-search', SALES_ANY, validateQuery(visitSearchQuerySchema), salesController.visitSearch)
 
 salesRoutes.get('/team', ASSIGNER, salesController.team)
 

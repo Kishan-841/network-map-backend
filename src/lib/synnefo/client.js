@@ -13,6 +13,7 @@
  */
 import { parseEnquiryGrid } from './enquiries-parse.js'
 import { env } from '../../config/env.js'
+import { findTabLink, findTotalLink, nextPageLink, parseActivationDetails, parseRangeForm } from './activations-parse.js'
 import { SynnefoLayoutError, SynnefoLoginError, SynnefoRequestError } from './errors.js'
 import { parseComplaintGrid, parseComplaintRemarks } from './complaints-parse.js'
 import { findLinks, isLoginPage, parseGrid, parseLoginForm } from './parse.js'
@@ -107,6 +108,8 @@ export function createSynnefoClient({
   let gridUrl = null
   let complaintGridUrl = null
   let enquiryGridUrl = null
+  /** The Users Activation tab's date-range form, found once per session (links change every login). */
+  let activationFormUrl = null
   let dashboard = null
   const queue = createRequestQueue({ minGapMs, sleep, now })
   // Complaint number → its view link and the session it came from. Synnefo's links change with
@@ -158,6 +161,15 @@ export function createSynnefoClient({
 
   /** One request, following same-origin redirects (as GET) up to MAX_HOPS. */
   async function request(url, method = 'GET', body, { urgent = false } = {}) {
+    // Every first hop too, not only redirects: links come from Synnefo's own pages, and the session cookie must
+    // never be sent anywhere else (security review, 9 Dec 2026).
+    let first
+    try {
+      first = new URL(url)
+    } catch {
+      throw new SynnefoRequestError()
+    }
+    if (first.origin !== new URL(base).origin) throw new SynnefoRequestError()
     let target = url
     let verb = method
     let payload = body
@@ -215,6 +227,7 @@ export function createSynnefoClient({
     gridUrl = null
     complaintGridUrl = null
     enquiryGridUrl = null
+    activationFormUrl = null
     dashboard = null
   }
 
@@ -462,7 +475,90 @@ export function createSynnefoClient({
     return grid
   }
 
-  return { enabled, fetchZonePage, fetchActivePage, fetchComplaintPage, fetchComplaintRemarks, fetchEnquiryPage, reset }
+  // ── Activations (9 Dec 2026, spec docs/superpowers/specs/2026-12-09-sales-activation-dashboard-design.md) ──
+
+  /** User Reports → "Renewal/Activation Report" → tab "Users Activation" → its date-range form. */
+  async function discoverActivationForm() {
+    for (const href of findLinks(dashboard ?? '', 'Renewal/Activation Report')) {
+      const reportUrl = new URL(href, `${base}/`)
+      if (reportUrl.origin !== new URL(base).origin) continue
+      const tab = findTabLink(await request(reportUrl.toString()), 'Users Activation')
+      if (!tab) continue
+      const tabUrl = new URL(tab, reportUrl)
+      const form = parseRangeForm(await request(tabUrl.toString()))
+      if (!form) continue
+      activationFormUrl = new URL(form.action, tabUrl).toString()
+      return
+    }
+    throw new SynnefoLayoutError()
+  }
+
+  /** Runs `walk` in a session that knows the form; a login page anywhere in it → log in again once. */
+  async function withActivationSession(walk) {
+    if (!enabled) throw new SynnefoRequestError()
+    const LOGGED_OUT = Symbol('logged out')
+    const attempt = async () => {
+      await ensureReady()
+      if (!activationFormUrl) await discoverActivationForm()
+      return walk((html) => (isLoginPage(html) ? LOGGED_OUT : html))
+    }
+    await ensureReady() // before reading `epoch`: the first call's own login must not count as a renewal
+    const seen = epoch
+    const first = await attempt()
+    if (first !== LOGGED_OUT) return first
+    if (epoch === seen) await establish()
+    activationFormUrl = null
+    const second = await attempt()
+    if (second === LOGGED_OUT) throw new SynnefoLoginError()
+    return second
+  }
+
+  const isDay = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) &&
+    new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d
+  const MAX_DETAIL_PAGES = 200
+/** Operator summary pages to look through for the Total row (25 operators a page). */
+const MAX_SUMMARY_PAGES = 20
+
+  /**
+   * Every activation Synnefo lists for the IST days [from, to], with the summary's total (the prune guard
+   * compares the two). Only the dates go into the URL; bad dates are a programming error (TypeError, no request).
+   */
+  async function fetchActivationDetails({ from, to } = {}) {
+    if (!isDay(from) || !isDay(to) || from > to) throw new TypeError('Bad date range')
+    return withActivationSession(async (checked) => {
+      const url = new URL(activationFormUrl)
+      url.searchParams.set('from_date', from)
+      url.searchParams.set('to_date', to)
+      url.searchParams.set('yt0', 'Show')
+      const summary = checked(await request(url.toString()))
+      if (typeof summary === 'symbol') return summary
+      // The operator summary may be paged; its Total row can sit on a later page (review I3). No Total anywhere is a
+      // layout change, never "nothing to read" — that would let a whole-month pass store nothing and report OK.
+      let totalLink = findTotalLink(summary)
+      let summaryPage = summary
+      for (let hop = 0; !totalLink && hop < MAX_SUMMARY_PAGES; hop++) {
+        const more = nextPageLink(summaryPage)
+        if (!more) break
+        summaryPage = checked(await request(new URL(more, url).toString()))
+        if (typeof summaryPage === 'symbol') return summaryPage
+        totalLink = findTotalLink(summaryPage)
+      }
+      if (!totalLink) throw new SynnefoLayoutError()
+      if (!totalLink.href) return { rows: [], total: totalLink.total }
+      const rows = []
+      let next = new URL(totalLink.href, url).toString()
+      for (let page = 0; next && page < MAX_DETAIL_PAGES; page++) {
+        const html = checked(await request(next))
+        if (typeof html === 'symbol') return html
+        const parsed = parseActivationDetails(html)
+        rows.push(...parsed.rows)
+        next = parsed.next ? new URL(parsed.next, next).toString() : null
+      }
+      return { rows, total: totalLink.total }
+    })
+  }
+
+  return { enabled, fetchZonePage, fetchActivePage, fetchComplaintPage, fetchComplaintRemarks, fetchEnquiryPage, fetchActivationDetails, reset }
 }
 
 // One client for the process (it holds the session). Under NODE_ENV=test it is

@@ -100,6 +100,14 @@ export const salesController = {
     }
   },
 
+  async visitSearch(req, res, next) {
+    try {
+      res.json({ success: true, data: await salesService.visitSearch(req.validatedQuery.q) })
+    } catch (err) {
+      next(err)
+    }
+  },
+
   async checkIn(req, res, next) {
     try {
       const data = await salesService.checkIn(req.body, req.user)

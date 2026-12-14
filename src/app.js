@@ -1,5 +1,6 @@
 import { enquiryRoutes } from './modules/enquiries/enquiries.routes.js'
 import { activationRoutes } from './modules/activations/activations.routes.js'
+import { salesDashboardRoutes } from './modules/sales-dashboard/sales-dashboard.routes.js'
 import { networkAlertRoutes } from './modules/network-alerts/network-alerts.routes.js'
 import path from 'node:path'
 import express from 'express'
@@ -16,6 +17,7 @@ import { zoneRoutes } from './modules/zones/zone.routes.js'
 import { buildingRoutes } from './modules/buildings/building.routes.js'
 import { permissionBuildingRoutes } from './modules/permission-buildings/permission-building.routes.js'
 import { customerRoutes } from './modules/customers/customer.routes.js'
+import { salesLeadRoutes } from './modules/sales-leads/sales-leads.routes.js'
 import { complaintRoutes } from './modules/complaints/complaints.routes.js'
 import { customerSyncRoutes } from './modules/customer-sync/customer-sync.routes.js'
 import { uploadRoutes } from './modules/uploads/upload.routes.js'
@@ -101,6 +103,7 @@ export function createApp() {
   app.use('/api/v1/auth', authRoutes)
   app.use('/api/v1/enquiries', enquiryRoutes)
   app.use('/api/v1/activations', activationRoutes)
+  app.use('/api/v1/sales-dashboard', salesDashboardRoutes)
   app.use('/api/v1/network-alerts', networkAlertRoutes)
   // External partners — a separate auth surface with its own token audience.
   app.use('/api/v1/partner-auth', partnerAuthRoutes)
@@ -121,6 +124,7 @@ export function createApp() {
   app.use('/api/v1/buildings', buildingRoutes)
   app.use('/api/v1/permission-buildings', permissionBuildingRoutes)
   app.use('/api/v1/customers', customerRoutes)
+  app.use('/api/v1/sales-leads', salesLeadRoutes)
   app.use('/api/v1/complaints', complaintRoutes)
   app.use('/api/v1/customer-sync', customerSyncRoutes)
   // Before /api/v1/sales so its own router never sees /tasks.

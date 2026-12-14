@@ -10,6 +10,8 @@ import { syncQueue } from './modules/customer-sync/customer-sync.runtime.js'
 import { customerSyncService } from './modules/customer-sync/customer-sync.service.js'
 import { createNightlySchedule } from './modules/customer-sync/customer-sync.schedule.js'
 import { createRecentActivations } from './modules/customer-sync/run-recent-activations.js'
+import { createActivationSync } from './modules/sales-dashboard/activation-sync.js'
+import { setActivationSync } from './modules/sales-dashboard/activation-sync.runtime.js'
 import { getPortalClient } from './lib/network-alerts/portal-client.js'
 import { createNetworkAlertsSync } from './modules/network-alerts/network-alerts-sync.js'
 import { customerSyncRepository } from './modules/customer-sync/customer-sync.repository.js'
@@ -82,6 +84,16 @@ if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test' && process.env
   console.log('Recent activations from Synnefo: on (every 15 min)')
 }
 
+// Sales activations (spec 2026-12-09-sales-activation-dashboard): Synnefo's Users Activation report, yesterday + today
+// every 15 min and the month nightly. ACTIVATION_SALES_SYNC=off disables it.
+let activationSync = null
+if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test' && process.env.ACTIVATION_SALES_SYNC !== 'off') {
+  activationSync = createActivationSync({ client: getSynnefoClient() })
+  setActivationSync(activationSync)
+  activationSync.start()
+  console.log('Sales activations from Synnefo: on (every 15 min, nightly month)')
+}
+
 // Network alerts (spec 2026-12-04-olt-network-alerts-design): copy the OLT portal's incidents every 2 min and push
 // fibre cuts to admins. Needs NETWORK_ALERTS_URL/USERNAME/PASSWORD; NETWORK_ALERTS_SYNC=off disables it.
 let networkAlertsSync = null
@@ -134,6 +146,7 @@ async function shutdown(signal) {
   complaintPoller?.stop()
   enquirySync?.stop()
   recentActivations?.stop()
+  activationSync?.stop()
   networkAlertsSync?.stop()
   if (selfieTimer) clearInterval(selfieTimer)
   nightlyPull?.stop()

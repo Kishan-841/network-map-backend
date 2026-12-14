@@ -326,3 +326,104 @@ describe('synnefo client — faster complaint pages (audit, 1 Dec 2026)', () => 
     expect(await q.run(async () => 7)).toBe(7)
   })
 })
+
+// ── Activation report (9 Dec 2026, spec 2026-12-09-sales-activation-dashboard §3, §6.2) ──
+describe('synnefo client — activation details', () => {
+  const HEAD = ['Sr.no', 'Operator Name', 'Username', 'Zone', 'Name', 'Contact No.', 'Plan Name', 'Pin Sellingprice', 'Plan Price',
+    'SGST', 'CGST', 'Sales Person', 'Plan Activation Date', 'Plan Expiry Date', 'Activated By', 'User Added By', 'Product Name',
+    'Serial Number', 'Security Deposit']
+  const dashboard = () => fx('dashboard.html').replace(/<\/body>/i, '<a href="/REPORT">Renewal/Activation Report</a></body>')
+  const reportPage = () => '<a class="btnloadingimageloading" href="/TAB-REN">Users Renewal</a><a class="btnloadingimageloading" href="/TAB-ACT">Users Activation</a>'
+  const tabPage = () => '<form id="yw0" action="/RANGE" method="get"><input name="from_date"/></form>'
+  const summary = (total) => `<table><thead><tr><th>Sr.no</th><th>User Type</th><th>Operator Name</th><th>Activation Count</th><th>Lead Activation Count</th></tr></thead>
+    <tbody><tr><td></td><td></td><td></td><td>Total = ${total ? `<a href="/TOTAL">${total}</a>` : '0'}</td><td>Total = 0</td></tr></tbody></table>`
+  const detail = (users, next) => `<table><thead><tr>${HEAD.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${users
+    .map((u) => `<tr>${HEAD.map((h) => `<td>${h === 'Username' ? u : h === 'Plan Activation Date' ? '01-11-2026 10:00:00' : h === 'Plan Price' ? '100.00' : ''}</td>`).join('')}</tr>`)
+    .join('')}</tbody></table><ul>${next ? `<li class="next"><a href="${next}">Next</a></li>` : '<li class="next hidden"><a href="#">Next</a></li>'}</ul>`
+  const login = () => [
+    res(fx('login.html'), { cookie: 'PHPSESSID=abc123; path=/' }),
+    res('', { status: 302, location: '/dash' }),
+    res(dashboard()),
+    res(fx('grid-other-layout.html')),
+    res(fx('grid-page1.html')),
+  ]
+  const discover = () => [res(reportPage()), res(tabPage())]
+
+  it('walks report → Users Activation → range → Total → every detail page', async () => {
+    const { client, calls } = make([...login(), ...discover(), res(summary(3)), res(detail(['a', 'b'], '/TOTAL?p=2')), res(detail(['c']))])
+    const out = await client.fetchActivationDetails({ from: '2026-11-01', to: '2026-11-30' })
+    expect(out.total).toBe(3)
+    expect(out.rows.map((r) => r.username)).toEqual(['a', 'b', 'c'])
+    const range = calls.find((c) => c.url.startsWith(`${BASE}/RANGE?`))
+    expect(range.url).toContain('from_date=2026-11-01')
+    expect(range.url).toContain('to_date=2026-11-30')
+    expect(range.url).toContain('yt0=Show')
+    expect(calls.at(-1).url).toBe(`${BASE}/TOTAL?p=2`)
+  })
+
+  it('a zero total asks for no detail page', async () => {
+    const { client, calls } = make([...login(), ...discover(), res(summary(0))])
+    expect(await client.fetchActivationDetails({ from: '2026-12-09', to: '2026-12-09' })).toEqual({ rows: [], total: 0 })
+    expect(calls.at(-1).url.startsWith(`${BASE}/RANGE?`)).toBe(true)
+  })
+
+  it('a summary paged by operator: follows it to the page with the Total (review I3)', async () => {
+    const page1 = `<table><thead><tr><th>Sr.no</th><th>Operator Name</th><th>Activation Count</th></tr></thead><tbody><tr><td>1</td><td>OP</td><td><a href="/op">2</a></td></tr></tbody></table>
+      <ul><li class="next"><a href="/RANGE?page=2">Next</a></li></ul>`
+    const { client, calls } = make([...login(), ...discover(), res(page1), res(summary(1)), res(detail(['q']))])
+    const out = await client.fetchActivationDetails({ from: '2026-11-01', to: '2026-11-30' })
+    expect(out).toMatchObject({ total: 1 })
+    expect(out.rows.map((r) => r.username)).toEqual(['q'])
+    expect(calls.some((c) => c.url === `${BASE}/RANGE?page=2`)).toBe(true)
+  })
+
+  it('no Total row anywhere is a layout error, never "nothing to read" (review I3)', async () => {
+    const noTotal = `<table><thead><tr><th>Sr.no</th><th>Operator Name</th><th>Activation Count</th></tr></thead><tbody><tr><td>1</td><td>OP</td><td><a href="/op">2</a></td></tr></tbody></table>`
+    const { client } = make([...login(), ...discover(), res(noTotal)])
+    await expect(client.fetchActivationDetails({ from: '2026-11-01', to: '2026-11-30' })).rejects.toBeInstanceOf(SynnefoLayoutError)
+  })
+
+  it('reuses the discovered form for the next range', async () => {
+    const { client, calls } = make([...login(), ...discover(), res(summary(0)), res(summary(0))])
+    await client.fetchActivationDetails({ from: '2026-12-08', to: '2026-12-09' })
+    const before = calls.length
+    await client.fetchActivationDetails({ from: '2026-12-01', to: '2026-12-09' })
+    expect(calls.length - before).toBe(1)
+  })
+
+  it('rejects bad dates without any request', async () => {
+    const { client, calls } = make([])
+    await expect(client.fetchActivationDetails({ from: '2026-13-01', to: '2026-12-01' })).rejects.toBeInstanceOf(TypeError)
+    await expect(client.fetchActivationDetails({ from: '2026-12-09', to: '2026-12-01' })).rejects.toBeInstanceOf(TypeError)
+    await expect(client.fetchActivationDetails({ from: '2026-12-01' })).rejects.toBeInstanceOf(TypeError)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('logs in again once when the session expired mid-walk', async () => {
+    const { client } = make([
+      ...login(), ...discover(), res(summary(0)),
+      res(fx('login.html')), // the next range answers with the login page
+      ...login(), ...discover(), res(summary(1)), res(detail(['z'])),
+    ])
+    await client.fetchActivationDetails({ from: '2026-12-09', to: '2026-12-09' })
+    const out = await client.fetchActivationDetails({ from: '2026-12-09', to: '2026-12-09' })
+    expect(out.rows.map((r) => r.username)).toEqual(['z'])
+  })
+
+  it('still on the login page after logging in again → SynnefoLoginError', async () => {
+    const { client } = make([...login(), ...discover(), res(fx('login.html')), ...login(), ...discover(), res(fx('login.html'))])
+    await expect(client.fetchActivationDetails({ from: '2026-12-09', to: '2026-12-09' })).rejects.toBeInstanceOf(SynnefoLoginError)
+  })
+
+  it('never follows a link to another site (the session cookie must not leave Synnefo)', async () => {
+    const offSite = `<table><thead><tr><th>Activation Count</th></tr></thead><tbody><tr><td>Total = <a href="https://evil.test/steal">3</a></td></tr></tbody></table>`
+    const { client, calls } = make([...login(), ...discover(), res(offSite), res('should not be fetched')])
+    await expect(client.fetchActivationDetails({ from: '2026-12-09', to: '2026-12-09' })).rejects.toBeInstanceOf(SynnefoRequestError)
+    expect(calls.some((c) => c.url.startsWith('https://evil.test'))).toBe(false)
+  })
+
+  it('a report without the Users Activation tab is a layout error', async () => {
+    const { client } = make([...login(), res('<a href="/X">Users Renewal</a>')])
+    await expect(client.fetchActivationDetails({ from: '2026-12-09', to: '2026-12-09' })).rejects.toBeInstanceOf(SynnefoLayoutError)
+  })
+})

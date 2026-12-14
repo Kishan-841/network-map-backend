@@ -1,0 +1,287 @@
+import { ApiError } from '../../lib/api-error.js'
+import { prisma } from '../../lib/prisma.js'
+import { istDay } from '../../lib/visit-plan.js'
+import { nameKey, suggestNames } from '../../lib/synnefo-name.js'
+import { creditFor, dayCounts, monthBounds } from './credit.js'
+import { salesScopeIds } from '../../lib/sales-people.js'
+import { customerRepository } from '../customers/customer.repository.js'
+import { customerScope } from '../customers/customer.controller.js'
+
+/**
+ * Sales activation dashboard (spec docs/superpowers/specs/2026-12-09-sales-activation-dashboard-design.md).
+ * Reads our copy of Synnefo's activations only — never Synnefo. Credit is decided here, when read (credit.js).
+ *
+ * Who sees whom (as field sales, src/lib/sales-visibility.js): ADMIN everyone; SALES_MANAGER self + their team
+ * leaders + every executive under them; TEAM_LEADER self + their executives; SALES_EXECUTIVE self. Someone out of
+ * scope answers 404; any other role 403. Past months use today's team structure (owner, 9 Dec 2026).
+ */
+export const SALES_ROLES = new Set(['SALES_EXECUTIVE', 'TEAM_LEADER', 'SALES_MANAGER'])
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/
+const NAMES_LOOKBACK_MS = 90 * 86_400_000
+const EPOCH = new Date(0)
+const PEOPLE_SELECT = { id: true, name: true, email: true, role: true, isActive: true, managerId: true, teamLeaderId: true }
+
+/** "1779.66" + "1779.66" → "3559.32" without floating-point drift (paise as integers). */
+const sumRupees = (rows) => (rows.reduce((p, a) => p + Math.round(Number(a.planPrice ?? 0) * 100), 0) / 100).toFixed(2)
+const activeDays = (rows) => new Set(rows.map((a) => istDay(a.activatedAt))).size
+const byName = (a, b) => a.name.localeCompare(b.name)
+
+/**
+ * Synnefo username → our customer id, only for customers this viewer may open — the customer page's own rule
+ * (customer-scope.js), so the details sheet never offers a link that answers "Not available" (11 Dec 2026).
+ */
+async function openableCustomers(actor, usernames) {
+  if (!usernames.length) return new Map()
+  const [rows, scope] = await Promise.all([customerRepository.findManyWithBuilding(usernames), customerScope.of(actor)])
+  return new Map(rows.filter((c) => scope.canRead(c)).map((c) => [c.username, c.id]))
+}
+
+const money = (v) => (v == null ? null : Number(v).toFixed(2))
+
+export function createSalesDashboardService({ now = () => new Date(), customersFor = openableCustomers } = {}) {
+  const thisMonth = () => istDay(now()).slice(0, 7)
+
+  function requireAdmin(actor) {
+    if (actor?.role !== 'ADMIN') throw ApiError.forbidden('Only an admin can do that')
+  }
+  function requireSalesViewer(actor) {
+    if (actor?.role !== 'ADMIN' && !SALES_ROLES.has(actor?.role)) throw ApiError.forbidden('The sales dashboard is for the sales team and admins')
+  }
+
+  async function checkMonth(month) {
+    if (!MONTH_RE.test(month ?? '')) throw ApiError.badRequest('Month must look like 2026-12')
+    if (month > thisMonth()) throw ApiError.badRequest("That month hasn't started")
+    const first = await prisma.synnefoActivation.findFirst({ orderBy: { activatedAt: 'asc' }, select: { activatedAt: true } })
+    const earliest = first ? istDay(first.activatedAt).slice(0, 7) : thisMonth()
+    if (month < earliest) throw ApiError.badRequest('No data for that month')
+  }
+
+  const loadPeople = () => prisma.user.findMany({ where: { role: { in: [...SALES_ROLES] } }, select: PEOPLE_SELECT })
+
+  /** Ids the actor may see, or null for everyone (ADMIN). */
+  const scopeIds = salesScopeIds
+
+  /** The month's activations, credited, plus every target that month. */
+  async function monthData(month) {
+    const [activations, claims, targets] = await Promise.all([
+      prisma.synnefoActivation.findMany({ where: { activatedAt: monthBounds(month) }, orderBy: { activatedAt: 'desc' } }),
+      prisma.synnefoNameClaim.findMany({ select: { userId: true, nameKey: true, validFrom: true, validTo: true } }),
+      prisma.salesTarget.findMany({ where: { month }, select: { userId: true, activations: true } }),
+    ])
+    const { byUser, unassigned } = creditFor(activations, claims)
+    return { byUser, unassigned, targets: new Map(targets.map((t) => [t.userId, t.activations])) }
+  }
+
+  function stats(user, data, month, today, actor) {
+    const mine = data.byUser.get(user.id) ?? []
+    return {
+      id: user.id,
+      name: user.name,
+      role: user.role,
+      target: data.targets.get(user.id) ?? null,
+      achieved: mine.length,
+      revenue: sumRupees(mine),
+      daysWithActivation: activeDays(mine),
+      isSelf: user.id === actor.id,
+      _show: user.isActive || mine.length > 0 || data.targets.has(user.id),
+    }
+  }
+
+  function group(title, leaderId, users, data, month, today, actor) {
+    const members = users.map((p) => stats(p, data, month, today, actor)).filter((m) => m._show)
+    members.sort((a, b) => (a.id === leaderId ? -1 : b.id === leaderId ? 1 : byName(a, b)))
+    const all = members.map(({ _show, ...m }) => m)
+    const credited = users.flatMap((p) => data.byUser.get(p.id) ?? [])
+    return {
+      title,
+      leaderId,
+      members: all,
+      totals: {
+        target: all.reduce((n, m) => n + (m.target ?? 0), 0),
+        achieved: all.reduce((n, m) => n + m.achieved, 0),
+        revenue: sumRupees(credited),
+        daysWithActivation: activeDays(credited),
+      },
+    }
+  }
+
+  /** A team leader's group: themselves + their executives. */
+  const leaderGroup = (tl, people, data, month, today, actor) =>
+    group(`${tl.name}'s team`, tl.id, [tl, ...people.filter((p) => p.teamLeaderId === tl.id)], data, month, today, actor)
+
+  /** A manager's groups: one per team leader, then "Direct to <manager>" (the manager + executives with no leader). */
+  function managerGroups(sm, people, data, month, today, actor) {
+    const leaders = people.filter((p) => p.role === 'TEAM_LEADER' && p.managerId === sm.id).sort(byName)
+    const direct = people.filter((p) => p.role === 'SALES_EXECUTIVE' && p.managerId === sm.id && !p.teamLeaderId)
+    return [
+      ...leaders.map((tl) => leaderGroup(tl, people, data, month, today, actor)),
+      group(`Direct to ${sm.name}`, sm.id, [sm, ...direct], data, month, today, actor),
+    ]
+  }
+
+  return {
+    async dashboard(actor, { month = thisMonth(), userId } = {}) {
+      requireSalesViewer(actor)
+      await checkMonth(month)
+      const people = await loadPeople()
+      const targetId = userId ?? actor.id
+      const user = people.find((p) => p.id === targetId)
+      const scope = scopeIds(actor, people)
+      if (!user || (scope && !scope.has(user.id))) throw ApiError.notFound('Sales user not found')
+      const today = istDay(now())
+      const data = await monthData(month)
+      const mine = data.byUser.get(user.id) ?? []
+      const customerOf = await customersFor(actor, mine.map((a) => a.username))
+      const days = dayCounts(mine, month, today)
+      return {
+        user: { id: user.id, name: user.name, role: user.role },
+        month,
+        target: data.targets.get(user.id) ?? null,
+        achieved: mine.length,
+        revenue: sumRupees(mine),
+        daysElapsed: days.length,
+        daysWithActivation: days.filter((d) => d.count > 0).length,
+        days,
+        activations: mine.map((a) => ({
+          id: a.id,
+          username: a.username,
+          customerName: a.customerName,
+          planName: a.planName,
+          planPrice: money(a.planPrice),
+          zone: a.zone,
+          operatorName: a.operatorName,
+          activatedAt: a.activatedAt.toISOString(),
+          // The details sheet (11 Dec 2026). Never the router serial or the security deposit.
+          mobile: a.mobile,
+          productName: a.productName,
+          sgst: money(a.sgst),
+          cgst: money(a.cgst),
+          expiresAt: a.expiresAt?.toISOString() ?? null,
+          activatedBy: a.activatedBy,
+          customerId: customerOf.get(a.username) ?? null,
+        })),
+      }
+    },
+
+    async team(actor, { month = thisMonth(), teamLeaderId } = {}) {
+      if (!['ADMIN', 'SALES_MANAGER', 'TEAM_LEADER'].includes(actor?.role)) throw ApiError.forbidden('Team views are for team leaders, managers and admins')
+      await checkMonth(month)
+      const people = await loadPeople()
+      const today = istDay(now())
+      const data = await monthData(month)
+      const me = people.find((p) => p.id === actor.id)
+      let groups
+      if (actor.role === 'TEAM_LEADER') groups = [leaderGroup(me, people, data, month, today, actor)]
+      else if (actor.role === 'SALES_MANAGER') groups = managerGroups(me, people, data, month, today, actor)
+      else {
+        groups = []
+        for (const sm of people.filter((p) => p.role === 'SALES_MANAGER').sort(byName)) groups.push(...managerGroups(sm, people, data, month, today, actor))
+        for (const tl of people.filter((p) => p.role === 'TEAM_LEADER' && !p.managerId).sort(byName)) groups.push(leaderGroup(tl, people, data, month, today, actor))
+        const loose = people.filter((p) => p.role === 'SALES_EXECUTIVE' && !p.managerId && !p.teamLeaderId)
+        if (loose.length) groups.push(group('No team', null, loose, data, month, today, actor))
+      }
+      if (teamLeaderId) groups = groups.filter((g) => g.leaderId === teamLeaderId)
+      return { month, groups: groups.filter((g) => g.members.length) }
+    },
+
+    async unassigned(actor, { month = thisMonth() } = {}) {
+      requireAdmin(actor)
+      await checkMonth(month)
+      const { unassigned } = await monthData(month)
+      return unassigned.map((a) => ({
+        id: a.id,
+        username: a.username,
+        customerName: a.customerName,
+        operatorName: a.operatorName,
+        zone: a.zone,
+        planName: a.planName,
+        planPrice: a.planPrice == null ? null : Number(a.planPrice).toFixed(2),
+        salesPerson: a.salesPerson,
+        activatedAt: a.activatedAt.toISOString(),
+      }))
+    },
+
+    async setTarget(actor, { userId, month, activations }) {
+      requireAdmin(actor)
+      if (!MONTH_RE.test(month ?? '')) throw ApiError.badRequest('Month must look like 2026-12')
+      const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } })
+      if (!user || !SALES_ROLES.has(user.role)) throw ApiError.badRequest('Targets are for sales users')
+      return prisma.salesTarget.upsert({
+        where: { userId_month: { userId, month } },
+        create: { userId, month, activations, setById: actor.id },
+        update: { activations, setById: actor.id },
+        select: { userId: true, month: true, activations: true },
+      })
+    },
+
+    async synnefoNames(actor, { userId }) {
+      requireAdmin(actor)
+      const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, name: true, email: true } })
+      if (!user) throw ApiError.notFound('User not found')
+      const since = new Date(now().getTime() - NAMES_LOOKBACK_MS)
+      const [rows, open] = await Promise.all([
+        prisma.synnefoActivation.findMany({
+          where: { activatedAt: { gte: since }, salesPersonKey: { not: null } },
+          select: { salesPerson: true, salesPersonKey: true },
+          orderBy: { activatedAt: 'desc' },
+        }),
+        prisma.synnefoNameClaim.findMany({ where: { validTo: null }, select: { userId: true, nameKey: true, synnefoName: true, user: { select: { id: true, name: true } } } }),
+      ])
+      const seen = new Map()
+      for (const r of rows) {
+        const s = seen.get(r.salesPersonKey) ?? { name: r.salesPerson, count: 0 } // newest spelling first
+        s.count += 1
+        seen.set(r.salesPersonKey, s)
+      }
+      const holder = new Map(open.map((c) => [c.nameKey, c.user]))
+      const all = [...seen.entries()].map(([key, s]) => ({ name: s.name, count: s.count, claimedBy: holder.get(key) ?? null })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+      return {
+        current: open.find((c) => c.userId === user.id)?.synnefoName ?? null,
+        suggestions: suggestNames(user, all).map((s) => ({ ...s, claimedBy: all.find((a) => a.name === s.name)?.claimedBy ?? null })),
+        all,
+      }
+    },
+
+    /**
+     * Give a user a Synnefo name (or clear it). A name another user holds needs `handOver`: theirs ends now and this
+     * user's starts now, so earlier months stay with them. Otherwise the claim starts after any earlier holder's
+     * (from the beginning of time when nobody held it), so setting a name credits that person's history.
+     * `mistake`: the user's current name was picked wrongly — it is removed outright (see below), not ended.
+     */
+    async setSynnefoName(actor, { userId, synnefoName, handOver = false, mistake = false }) {
+      requireAdmin(actor)
+      const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, role: true } })
+      if (!user || !SALES_ROLES.has(user.role)) throw ApiError.badRequest('Synnefo names are for sales users')
+      const key = nameKey(synnefoName)
+      const at = now()
+      return prisma.$transaction(async (tx) => {
+        const mine = await tx.synnefoNameClaim.findFirst({ where: { userId, validTo: null } })
+        if (key && mine?.nameKey === key) return { current: mine.synnefoName }
+        if (key) {
+          const theirs = await tx.synnefoNameClaim.findFirst({ where: { nameKey: key, validTo: null, userId: { not: userId } }, include: { user: { select: { name: true } } } })
+          if (theirs && !handOver) throw ApiError.conflict(`This Synnefo name belongs to ${theirs.user.name}`)
+          if (theirs) await tx.synnefoNameClaim.update({ where: { id: theirs.id }, data: { validTo: at } })
+        }
+        if (mine && mistake) {
+          // The current name was a wrong pick (review I1): remove the claim as if it never was, and if it had been
+          // handed over from someone, give it back to them — otherwise its history would stay with the wrong person.
+          await tx.synnefoNameClaim.delete({ where: { id: mine.id } })
+          const before = await tx.synnefoNameClaim.findFirst({ where: { nameKey: mine.nameKey, userId: { not: userId }, validTo: mine.validFrom } })
+          const openNow = await tx.synnefoNameClaim.findFirst({ where: { nameKey: mine.nameKey, validTo: null } })
+          if (before && !openNow && before.userId !== userId) await tx.synnefoNameClaim.update({ where: { id: before.id }, data: { validTo: null } })
+        } else if (mine) await tx.synnefoNameClaim.update({ where: { id: mine.id }, data: { validTo: at } })
+        if (!key) return { current: null }
+        const earlier = await tx.synnefoNameClaim.findFirst({
+          where: { nameKey: key, userId: { not: userId }, validTo: { not: null } },
+          orderBy: { validTo: 'desc' },
+          select: { validTo: true },
+        })
+        const validFrom = earlier?.validTo ?? EPOCH
+        await tx.synnefoNameClaim.create({ data: { userId, synnefoName: synnefoName.trim().replace(/\s+/g, ' '), nameKey: key, validFrom, validTo: null, setById: actor.id } })
+        return { current: synnefoName.trim().replace(/\s+/g, ' ') }
+      })
+    },
+  }
+}
+
+export const salesDashboardService = createSalesDashboardService()
