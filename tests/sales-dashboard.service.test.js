@@ -163,3 +163,49 @@ describe('activation details', () => {
     expect(admin.activations.find((x) => x.username === 'TST-SA-V1').customerId).toBe(c.id)
   })
 })
+
+// The Dashboard tab (spec 2026-12-14-sales-dashboard-tab): revenue target beside the number, and the summary.
+describe('revenue target and summary', () => {
+  it('dashboard() keeps target a number and adds revenueTarget', async () => {
+    await service.setTarget(actor(u.admin), { userId: u.se1.id, month: '2026-12', activations: 25, revenue: 100000 })
+    const d = await service.dashboard(actor(u.se1), { month: '2026-12' })
+    expect(d.target).toBe(25)
+    expect(d.revenueTarget).toBe('100000.00')
+    expect((await service.dashboard(actor(u.se2), { month: '2026-12' })).revenueTarget).toBeNull()
+  })
+  it('team members and groups carry revenueTarget', async () => {
+    const t = await service.team(actor(u.tl), { month: '2026-12' })
+    expect(t.groups[0].members.find((m) => m.id === u.se1.id).revenueTarget).toBe('100000.00')
+    expect(t.groups[0].totals.revenueTarget).toBe('100000.00')
+  })
+  it('summary for a TL with no userId sums self + executives, day by day (same totals as the team page)', async () => {
+    const s = await service.summary(actor(u.tl), { month: '2026-12' })
+    const g = (await service.team(actor(u.tl), { month: '2026-12' })).groups[0]
+    expect(s).toMatchObject({ month: '2026-12', scope: 'team', userId: null, target: 25, revenueTarget: '100000.00', targetsSet: 1 })
+    expect(s.people).toBe(g.members.length)
+    expect(s.achieved).toBe(g.totals.achieved)
+    expect(s.revenue).toBe(g.totals.revenue)
+    expect(s.days).toHaveLength(9)
+    expect(s.days.reduce((n, d) => n + d.count, 0)).toBe(s.achieved)
+    expect(s.days[1]).toEqual({ day: '2026-12-02', count: 2 })
+  })
+  it("summary with nobody's target → target and revenueTarget null", async () => {
+    const s = await service.summary(actor(u.tl2), { month: '2026-12' })
+    expect(s).toMatchObject({ target: null, revenueTarget: null, targetsSet: 0, people: 1, achieved: 0 })
+  })
+  it('summary for one person: in scope yes, out of scope 404; an executive only ever sees themselves', async () => {
+    expect(await service.summary(actor(u.tl), { month: '2026-12', userId: u.se1.id })).toMatchObject({ scope: 'person', userId: u.se1.id, achieved: 3, target: 25 })
+    await expect(service.summary(actor(u.tl2), { month: '2026-12', userId: u.se1.id })).rejects.toMatchObject({ status: 404 })
+    await expect(service.summary(actor(u.se1), { month: '2026-12', userId: u.se2.id })).rejects.toMatchObject({ status: 404 })
+    expect(await service.summary(actor(u.se1), { month: '2026-12' })).toMatchObject({ scope: 'person', userId: u.se1.id, achieved: 3 })
+  })
+  it('summary for ADMIN with no userId covers every sales user', async () => {
+    const s = await service.summary(actor(u.admin), { month: '2026-12' })
+    expect(s.scope).toBe('team')
+    expect(s.achieved).toBeGreaterThanOrEqual(4)
+    expect(s.people).toBeGreaterThanOrEqual(5)
+  })
+  it('summary is refused to non-sales roles', async () => {
+    await expect(service.summary(actor(u.surveyor), { month: '2026-12' })).rejects.toMatchObject({ status: 403 })
+  })
+})

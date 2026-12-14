@@ -110,6 +110,12 @@ describe('sales dashboard routes', () => {
     expect((await get(u.admin, '/unassigned')).status).toBe(200)
     expect((await get(u.tl, '/synnefo-names', { userId: u.se.id })).status).toBe(403)
   })
+  it('summary: a malformed month → 400; a TL gets their team', async () => {
+    expect((await get(u.tl, '/summary', { month: '2026-13' })).status).toBe(400)
+    const res = await get(u.tl, '/summary')
+    expect(res.status).toBe(200)
+    expect(res.body.data.scope).toBe('team')
+  })
   it('a malformed month → 400', async () => {
     expect((await get(u.se, '', { month: '2026-13' })).status).toBe(400)
     expect((await get(u.se, '', { month: 'nope' })).status).toBe(400)
