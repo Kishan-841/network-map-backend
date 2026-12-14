@@ -201,17 +201,26 @@ export function createSalesDashboardService({ now = () => new Date(), customersF
       }))
     },
 
-    async setTarget(actor, { userId, month, activations }) {
-      requireAdmin(actor)
+    /**
+     * A month's target: activations and (optional) revenue ₹ before GST. ADMIN sets anyone's; an SM or TL sets the
+     * targets of people in their team, never their own (spec 2026-12-14-sales-dashboard-tab). `revenue` undefined keeps
+     * the saved value, null clears it.
+     */
+    async setTarget(actor, { userId, month, activations, revenue }) {
+      if (!['ADMIN', 'SALES_MANAGER', 'TEAM_LEADER'].includes(actor?.role)) throw ApiError.forbidden('Only an admin, sales manager or team leader can set targets')
+      if (actor.role !== 'ADMIN' && userId === actor.id) throw ApiError.forbidden('Your own target is set by your manager or an admin')
       if (!MONTH_RE.test(month ?? '')) throw ApiError.badRequest('Month must look like 2026-12')
-      const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } })
-      if (!user || !SALES_ROLES.has(user.role)) throw ApiError.badRequest('Targets are for sales users')
-      return prisma.salesTarget.upsert({
+      const people = await loadPeople()
+      const scope = scopeIds(actor, people)
+      if (!people.some((p) => p.id === userId) || (scope && !scope.has(userId))) throw ApiError.notFound('Sales user not found')
+      const rev = revenue === undefined ? {} : { revenue }
+      const row = await prisma.salesTarget.upsert({
         where: { userId_month: { userId, month } },
-        create: { userId, month, activations, setById: actor.id },
-        update: { activations, setById: actor.id },
-        select: { userId: true, month: true, activations: true },
+        create: { userId, month, activations, setById: actor.id, ...rev },
+        update: { activations, setById: actor.id, ...rev },
+        select: { userId: true, month: true, activations: true, revenue: true },
       })
+      return { ...row, revenue: money(row.revenue) }
     },
 
     async synnefoNames(actor, { userId }) {

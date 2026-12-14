@@ -2137,6 +2137,7 @@ model SalesTarget {
   user        User     @relation("SalesTargetOf", fields: [userId], references: [id], onDelete: Cascade)
   month       String
   activations Int
+  revenue     Decimal? @db.Decimal(12, 2)
   setById     String
   setBy       User     @relation("SalesTargetSetBy", fields: [setById], references: [id])
   updatedAt   DateTime @updatedAt

@@ -32,9 +32,25 @@ salesDashboardRoutes.get('/synnefo-names', validateQuery(z.object({ userId: id }
 
 salesDashboardRoutes.put(
   '/targets',
-  adminOnly,
-  audit('SalesTarget', 'Set', { describe: (req) => `Target ${req.body?.activations} for ${req.body?.month} set for user ${req.body?.userId}` }),
-  validateBody(z.object({ userId: id, month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/), activations: z.number().int().min(0).max(1000) })),
+  audit('SalesTarget', 'Set', {
+    describe: (req) =>
+      `Target ${req.body?.activations}${req.body?.revenue != null ? ` / ₹${req.body.revenue}` : ''} for ${req.body?.month} set for user ${req.body?.userId}`,
+  }),
+  validateBody(
+    z.object({
+      userId: id,
+      month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+      activations: z.number().int().min(0).max(1000),
+      // ₹ before GST, paise at most; null clears it (spec 2026-12-14-sales-dashboard-tab).
+      revenue: z
+        .number()
+        .min(0)
+        .max(10_000_000)
+        .refine((n) => Math.abs(Math.round(n * 100) - n * 100) < 1e-6, 'At most 2 decimals')
+        .nullable()
+        .optional(),
+    }),
+  ),
   wrap((req) => service.setTarget(req.user, req.body)),
 )
 

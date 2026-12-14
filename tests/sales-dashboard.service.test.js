@@ -104,10 +104,12 @@ describe('sales dashboard', () => {
     expect((await service.dashboard(actor(u.se2), { month: '2026-12' })).achieved).toBe(1)
     expect((await service.synnefoNames(actor(u.admin), { userId: u.se1.id })).current).toBeNull()
   })
-  it('targets: only for sales users, valid months, admin only', async () => {
-    await expect(service.setTarget(actor(u.admin), { userId: u.surveyor.id, month: '2026-12', activations: 5 })).rejects.toMatchObject({ status: 400 })
+  // Since 14 Dec 2026 an SM / TL sets their team's targets (spec 2026-12-14-sales-dashboard-tab): a non-sales user is
+  // "not found" (404) like anyone out of scope; an executive may not set any.
+  it('targets: only for sales users, valid months, not by executives', async () => {
+    await expect(service.setTarget(actor(u.admin), { userId: u.surveyor.id, month: '2026-12', activations: 5 })).rejects.toMatchObject({ status: 404 })
     await expect(service.setTarget(actor(u.admin), { userId: u.se2.id, month: '2026-13', activations: 5 })).rejects.toMatchObject({ status: 400 })
-    await expect(service.setTarget(actor(u.tl), { userId: u.se2.id, month: '2026-12', activations: 5 })).rejects.toMatchObject({ status: 403 })
+    await expect(service.setTarget(actor(u.se1), { userId: u.se2.id, month: '2026-12', activations: 5 })).rejects.toMatchObject({ status: 403 })
   })
   it('months: not in the future', async () => {
     await expect(service.dashboard(actor(u.se1), { month: '2027-01' })).rejects.toMatchObject({ status: 400 })

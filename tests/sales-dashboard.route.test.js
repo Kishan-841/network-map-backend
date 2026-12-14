@@ -60,13 +60,41 @@ describe('sales dashboard routes', () => {
     expect(res.body.data.groups[0].members[0].id).toBe(u.tl.id)
     expect((await get(u.se, '/team')).status).toBe(403)
   })
-  it('targets: admin only, then shown on the dashboard', async () => {
+  it('targets: an executive cannot set; an admin can, then shown on the dashboard', async () => {
     const put = (who, body) => request(app).put('/api/v1/sales-dashboard/targets').set(...as(who.id)).send(body)
     expect((await put(u.se, { userId: u.se.id, month: MONTH, activations: 9 })).status).toBe(403)
     expect((await put(u.admin, { userId: u.se.id, month: MONTH, activations: -1 })).status).toBe(400)
     const ok = await put(u.admin, { userId: u.se.id, month: MONTH, activations: 9 })
     expect(ok.status).toBe(200)
     expect((await get(u.se, '')).body.data.target).toBe(9)
+  })
+  // Revenue targets; SM and TL set targets for their own team (spec 2026-12-14-sales-dashboard-tab).
+  describe('who sets targets, with revenue', () => {
+    const put = (who, body) => request(app).put('/api/v1/sales-dashboard/targets').set(...as(who.id)).send(body)
+    it("a TL sets activations + revenue for their own executive", async () => {
+      const res = await put(u.tl, { userId: u.se.id, month: MONTH, activations: 20, revenue: 100000 })
+      expect(res.status).toBe(200)
+      expect(res.body.data).toMatchObject({ userId: u.se.id, activations: 20, revenue: '100000.00' })
+    })
+    it('an SM sets a target for an executive under their TL', async () => {
+      expect((await put(u.sm, { userId: u.se2.id, month: MONTH, activations: 15 })).status).toBe(200)
+    })
+    it("a TL setting another TL's executive → 404", async () => {
+      expect((await put(u.tl2, { userId: u.se.id, month: MONTH, activations: 5 })).status).toBe(404)
+    })
+    it('a TL or SM setting their own → 403; an executive → 403', async () => {
+      expect((await put(u.tl, { userId: u.tl.id, month: MONTH, activations: 5 })).status).toBe(403)
+      expect((await put(u.sm, { userId: u.sm.id, month: MONTH, activations: 5 })).status).toBe(403)
+      expect((await put(u.se, { userId: u.se2.id, month: MONTH, activations: 5 })).status).toBe(403)
+    })
+    it('revenue: null clears it; leaving it out keeps it; bad values → 400', async () => {
+      await put(u.admin, { userId: u.se.id, month: MONTH, activations: 20, revenue: 50000 })
+      expect((await put(u.admin, { userId: u.se.id, month: MONTH, activations: 21 })).body.data.revenue).toBe('50000.00')
+      expect((await put(u.admin, { userId: u.se.id, month: MONTH, activations: 21, revenue: null })).body.data.revenue).toBeNull()
+      expect((await put(u.admin, { userId: u.se.id, month: MONTH, activations: 21, revenue: 100000.555 })).status).toBe(400)
+      expect((await put(u.admin, { userId: u.se.id, month: MONTH, activations: 21, revenue: -1 })).status).toBe(400)
+      expect((await put(u.admin, { userId: u.se.id, month: MONTH, activations: 21, revenue: 10_000_001 })).status).toBe(400)
+    })
   })
   it('Synnefo name: admin only; 409 when someone else holds it unless handed over', async () => {
     const patch = (who, id, body) => request(app).patch(`/api/v1/sales-dashboard/users/${id}/synnefo-name`).set(...as(who.id)).send(body)
