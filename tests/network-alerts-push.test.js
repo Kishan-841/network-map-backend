@@ -4,7 +4,7 @@ import { createFibreCutPush, dueNotifications, durationText, CUT_AFTER_MS } from
 
 // Fibre-cut pushes (spec 2026-12-04): fibre, open ≥ 10 min, once; restored only after a cut push. ADMIN only.
 const S = `nap-${Date.now()}`
-const IDS = { admin: `${S}-admin`, admin2: `${S}-admin2`, tech: `${S}-tech` }
+const IDS = { admin: `${S}-admin`, admin2: `${S}-admin2`, tech: `${S}-tech`, techIn: `${S}-tech-in`, head: `${S}-head`, gone: `${S}-gone` }
 const BASE = 9_300_000 + (Date.now() % 1000) * 50
 const SCOPE = { externalId: { gte: BASE, lt: BASE + 50 } }
 const NOW = new Date('2026-12-04T10:00:00Z')
@@ -15,7 +15,8 @@ const okPush = () => {
   const sent = []
   return { sent, send: async (msgs) => (sent.push(...msgs), msgs.map(() => ({ status: 'ok' }))) }
 }
-const run = (push) => createFibreCutPush({ push, now: () => NOW, only: [IDS.admin, IDS.admin2, IDS.tech] }).run(SCOPE)
+const run = (push) => createFibreCutPush({ push, now: () => NOW, only: Object.values(IDS) }).run(SCOPE)
+const fx = {}
 let n = 0
 const incident = (data) =>
   prisma.oltIncident.create({
@@ -36,11 +37,32 @@ beforeAll(async () => {
       { userId: IDS.tech, token: tok('t'), platform: 'android' },
     ],
   })
+  // Zone-wise pushes (spec 2026-12-14-network-alerts-technicians): a zone, a building in it, a customer there.
+  fx.zone = await prisma.zone.create({ data: { name: `${S}-zone`, city: 'Test' } })
+  fx.building = await prisma.building.create({
+    data: { buildingName: `${S} Sargam`, formattedAddress: 'x', latitude: 18.52, longitude: 73.82, zoneId: fx.zone.id, createdById: IDS.admin },
+  })
+  await prisma.customer.create({ data: { buildingId: fx.building.id, name: `${S} c1`, mobile: '9000000201', username: `${S}-c1` } })
+  const zoned = (id, role, isActive = true) =>
+    prisma.user.create({ data: { id, name: id, email: `${id}@t.local`, passwordHash: 'x', role, isActive, assignedZones: { connect: { id: fx.zone.id } } } })
+  await zoned(IDS.techIn, 'TECHNICIAN')
+  await zoned(IDS.head, 'AREA_HEAD')
+  await zoned(IDS.gone, 'TECHNICIAN', false)
+  await prisma.staffPushToken.createMany({
+    data: [
+      { userId: IDS.techIn, token: tok('ti'), platform: 'android' },
+      { userId: IDS.head, token: tok('h'), platform: 'android' },
+      { userId: IDS.gone, token: tok('g'), platform: 'android' },
+    ],
+  })
 })
 afterAll(async () => {
   await clear()
+  await prisma.customer.deleteMany({ where: { username: { startsWith: S } } })
+  await prisma.building.deleteMany({ where: { buildingName: { startsWith: S } } })
   await prisma.staffPushToken.deleteMany({ where: { userId: { in: Object.values(IDS) } } })
   await prisma.user.deleteMany({ where: { id: { in: Object.values(IDS) } } })
+  await prisma.zone.deleteMany({ where: { name: { startsWith: S } } })
 })
 
 describe('dueNotifications / durationText', () => {
@@ -72,6 +94,21 @@ describe('dueNotifications / durationText', () => {
 })
 
 describe('createFibreCutPush', () => {
+  it('a cut in a zone also reaches the active technicians and area heads of that zone, once per device', async () => {
+    await clear()
+    const i = await incident({ openedAt: ago(12), customerUsernames: [`${S}-c1`] })
+    const push = okPush()
+    expect(await run(push)).toMatchObject({ cuts: 1 })
+    // Admins + the zone's technician and area head; not the technician without the zone, not the inactive one.
+    expect(push.sent.map((m) => m.to).sort()).toEqual([tok('a1'), tok('a2'), tok('b'), tok('ti'), tok('h')].sort())
+    expect(push.sent.find((m) => m.to === tok('ti'))).toMatchObject({ data: { kind: 'network-alert', id: i.id } })
+    // Restored goes to the same people.
+    await prisma.oltIncident.update({ where: { id: i.id }, data: { state: 'resolved', resolvedAt: NOW } })
+    const back = okPush()
+    expect(await run(back)).toMatchObject({ restored: 1 })
+    expect(back.sent.map((m) => m.to).sort()).toEqual([tok('a1'), tok('a2'), tok('b'), tok('ti'), tok('h')].sort())
+  })
+
   it('fibre open ≥ 10 min → one push per ADMIN device, none to others, marked notified', async () => {
     await clear()
     const i = await incident({ openedAt: ago(12) })

@@ -2,6 +2,7 @@ import { ApiError } from '../../lib/api-error.js'
 import { prisma } from '../../lib/prisma.js'
 import { CUT_AFTER_MS, STALE_AFTER_MS } from './fibre-cut-push.js'
 import { NETWORK_ALERTS_SYNC_ID } from './network-alerts-sync.js'
+import { linker } from './incident-link.js'
 
 /**
  * Network alerts for ADMINs (spec docs/superpowers/specs/2026-12-04-olt-network-alerts-design.md). Every incident
@@ -15,53 +16,7 @@ const IST_MS = 330 * 60_000
 const istDay = (d) => new Date(d.getTime() + IST_MS).toISOString().slice(0, 10)
 const istDayStart = (day) => new Date(Date.parse(`${day}T00:00:00Z`) - IST_MS)
 
-const CUSTOMER_SELECT = {
-  id: true,
-  name: true,
-  username: true,
-  mobile: true,
-  networkZone: true,
-  wing: { select: { name: true } },
-  building: { select: { id: true, buildingName: true, latitude: true, longitude: true, zone: { select: { name: true } } } },
-}
-
-export async function linker(rows) {
-  const usernames = [...new Set(rows.flatMap((r) => r.customerUsernames))]
-  const ips = [...new Set(rows.map((r) => r.oltIp).filter(Boolean))]
-  const [customers, olts] = await Promise.all([
-    usernames.length ? prisma.customer.findMany({ where: { username: { in: usernames, mode: 'insensitive' } }, select: CUSTOMER_SELECT }) : [],
-    ips.length
-      ? prisma.olt.findMany({
-          where: { ipAddress: { in: ips } },
-          select: { id: true, name: true, ipAddress: true, pop: { select: { id: true, name: true, latitude: true, longitude: true, zones: { select: { name: true } } } } },
-        })
-      : [],
-  ])
-  const byUser = new Map(customers.map((c) => [String(c.username).toLowerCase(), c]))
-  const byIp = new Map()
-  for (const o of olts) byIp.set(o.ipAddress, [...(byIp.get(o.ipAddress) ?? []), o])
-
-  return (r) => {
-    const matched = r.customerUsernames.map((u) => byUser.get(u)).filter(Boolean)
-    const unmatched = r.customerUsernames.filter((u) => !byUser.has(u))
-    const candidates = r.oltIp ? (byIp.get(r.oltIp) ?? []) : []
-    const olt = candidates.length === 1 ? candidates[0] : null
-    const tally = new Map()
-    for (const c of matched) {
-      const b = c.building
-      if (!b) continue
-      const t = tally.get(b.id) ?? { id: b.id, name: b.buildingName, lat: b.latitude, lng: b.longitude, zone: b.zone?.name ?? null, count: 0 }
-      t.count++
-      tally.set(b.id, t)
-    }
-    const buildings = [...tally.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
-    const distinct = (xs) => [...new Set(xs.filter(Boolean))].sort()
-    const popZones = distinct(olt?.pop.zones.map((z) => z.name) ?? [])
-    const buildingZones = distinct(buildings.map((b) => b.zone))
-    const zones = popZones.length ? popZones : buildingZones.length ? buildingZones : distinct(matched.map((c) => c.networkZone))
-    return { matched, unmatched, olt, pop: olt?.pop ?? null, buildings, zones }
-  }
-}
+export { linker }
 
 function rowOf(r, link, now) {
   const end = r.resolvedAt ?? now
@@ -93,10 +48,36 @@ const haystack = (r, link) =>
   [r.oltName, r.pon, r.message, link.pop?.name, ...link.zones, ...link.buildings.map((b) => b.name), ...r.customerUsernames].filter(Boolean).join('\n').toLowerCase()
 
 export function createNetworkAlertsService({ client, now = () => new Date() } = {}) {
-  const assertAdmin = (actor) => {
-    if (actor?.role !== 'ADMIN') throw ApiError.forbidden('Network alerts are for admins')
+  /**
+   * Who sees which alert (spec 2026-12-14-network-alerts-technicians): ADMIN every one → null; a TECHNICIAN or AREA_HEAD
+   * those with one of their zones → the set of their zone names (empty = none); anyone else 403.
+   */
+  async function zonesOf(actor) {
+    if (actor?.role === 'ADMIN') return null
+    if (actor?.role !== 'TECHNICIAN' && actor?.role !== 'AREA_HEAD') throw ApiError.forbidden('Network alerts are for admins, area heads and technicians')
+    const ids = actor.zoneIds ?? []
+    const zones = ids.length ? await prisma.zone.findMany({ where: { id: { in: ids } }, select: { name: true } }) : []
+    return new Set(zones.map((z) => z.name))
+  }
+  const sees = (mine, link) => mine == null || link.zones.some((z) => mine.has(z))
+
+  /** Open counts over what this viewer sees; the fibre-cut rule is the push's (open ≥ 10 min, pushed or under a day old). */
+  async function scopedCounts(mine, t) {
+    const open = await prisma.oltIncident.findMany({ where: { state: 'open' } })
+    const link = await linker(open)
+    const rows = open.filter((r) => sees(mine, link(r)))
+    const of = (cause) => rows.filter((r) => r.cause === cause).length
+    const cut = (r) =>
+      r.cause === 'fiber' &&
+      r.openedAt.getTime() <= t.getTime() - CUT_AFTER_MS &&
+      (r.notifiedAt != null || r.openedAt.getTime() >= t.getTime() - STALE_AFTER_MS)
+    return {
+      open: { fiber: of('fiber'), power: of('power'), unknown: of('unknown'), oltDown: rows.filter((r) => r.kind === 'olt_outage').length, all: rows.length },
+      fiberCutsNow: rows.filter(cut).length,
+    }
   }
 
+  // ADMIN: counted in the database, as before.
   async function counts(t) {
     const open = await prisma.oltIncident.groupBy({ by: ['cause'], where: { state: 'open' }, _count: { _all: true } })
     const by = Object.fromEntries(open.map((g) => [g.cause, g._count._all]))
@@ -119,7 +100,7 @@ export function createNetworkAlertsService({ client, now = () => new Date() } = 
 
   return {
     async list(actor, { state = 'open', cause, kind, zone, q, day, page = 1, pageSize = 30 } = {}) {
-      assertAdmin(actor)
+      const mine = await zonesOf(actor)
       const t = now()
       let where = { state: 'open' }
       let period = null
@@ -138,6 +119,7 @@ export function createNetworkAlertsService({ client, now = () => new Date() } = 
       const kept = []
       for (const r of all) {
         const l = link(r)
+        if (!sees(mine, l)) continue
         if (cause && r.cause !== cause) continue
         if (kind && r.kind !== kind) continue
         if (zone && !l.zones.includes(zone)) continue
@@ -152,7 +134,7 @@ export function createNetworkAlertsService({ client, now = () => new Date() } = 
         lastOkAt: sync?.lastOkAt ?? null,
         lastError: sync?.lastError ?? null,
         day: period,
-        counts: await counts(t),
+        counts: mine == null ? await counts(t) : await scopedCounts(mine, t),
         total: kept.length,
         page,
         pageSize,
@@ -161,11 +143,13 @@ export function createNetworkAlertsService({ client, now = () => new Date() } = 
     },
 
     async get(actor, id) {
-      assertAdmin(actor)
+      const mine = await zonesOf(actor)
       const r = await prisma.oltIncident.findUnique({ where: { id } })
       if (!r) throw ApiError.notFound('Alert not found')
       const t = now()
       const l = (await linker([r]))(r)
+      // Outside their zones reads as not there (house rule: out of scope = 404).
+      if (!sees(mine, l)) throw ApiError.notFound('Alert not found')
       const timeline = [{ at: r.openedAt, what: 'Opened' }]
       if (r.notifiedAt) timeline.push({ at: r.notifiedAt, what: 'Fibre-cut alert sent' })
       if (r.resolvedAt) timeline.push({ at: r.resolvedAt, what: 'Resolved' })
@@ -193,8 +177,9 @@ export function createNetworkAlertsService({ client, now = () => new Date() } = 
     },
 
     async count(actor) {
-      assertAdmin(actor)
-      return { fiberCutsNow: (await counts(now())).fiberCutsNow }
+      const mine = await zonesOf(actor)
+      const t = now()
+      return { fiberCutsNow: (mine == null ? await counts(t) : await scopedCounts(mine, t)).fiberCutsNow }
     },
   }
 }

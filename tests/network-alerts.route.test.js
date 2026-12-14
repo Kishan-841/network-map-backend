@@ -9,7 +9,7 @@ import { prisma } from '../src/lib/prisma.js'
 // This file owns externalIds 9_200_000–9_299_999; other tests' rows may be listed too, so it looks for its own.
 const app = createApp()
 const S = `nar-${Date.now()}`
-const IDS = { admin: `${S}-admin`, tech: `${S}-tech` }
+const IDS = { admin: `${S}-admin`, tech: `${S}-tech`, techIn: `${S}-tech-in`, head: `${S}-head`, surveyor: `${S}-surv` }
 const as = (id) => ['Authorization', `Bearer ${jwt.sign({ sub: id }, env.jwtSecret, { audience: 'staff', expiresIn: '1h' })}`]
 const get = (who, path = '', q = {}) => request(app).get(`/api/v1/network-alerts${path}`).query(q).set(...as(who))
 const BASE = 9_200_000 + (Date.now() % 1000) * 50
@@ -24,7 +24,15 @@ beforeAll(async () => {
   const user = (id, role) => prisma.user.create({ data: { id, name: id, email: `${id}@t.local`, passwordHash: 'x', role } })
   await user(IDS.admin, 'ADMIN')
   await user(IDS.tech, 'TECHNICIAN')
+  await user(IDS.surveyor, 'SURVEYOR')
   fx.zone = await prisma.zone.create({ data: { name: `${S}-zone`, city: 'Test' } })
+  fx.otherZone = await prisma.zone.create({ data: { name: `${S}-zone-other`, city: 'Test' } })
+  // A technician in the POP's zone, an area head holding it among others, and IDS.tech in another zone only.
+  await prisma.user.create({ data: { id: IDS.techIn, name: IDS.techIn, email: `${IDS.techIn}@t.local`, passwordHash: 'x', role: 'TECHNICIAN', assignedZones: { connect: { id: fx.zone.id } } } })
+  await prisma.user.create({
+    data: { id: IDS.head, name: IDS.head, email: `${IDS.head}@t.local`, passwordHash: 'x', role: 'AREA_HEAD', assignedZones: { connect: [{ id: fx.otherZone.id }, { id: fx.zone.id }] } },
+  })
+  await prisma.user.update({ where: { id: IDS.tech }, data: { assignedZones: { connect: { id: fx.otherZone.id } } } })
   fx.pop = await prisma.pop.create({ data: { name: `${S} POP`, latitude: 18.51, longitude: 73.81, zones: { connect: { id: fx.zone.id } } } })
   fx.olt = await prisma.olt.create({ data: { popId: fx.pop.id, name: `${S} OLT`, ponPortCount: 8, ipAddress: IP } })
   fx.popB = await prisma.pop.create({ data: { name: `${S} POP-B`, latitude: 18.6, longitude: 73.9 } })
@@ -63,10 +71,43 @@ afterAll(async () => {
 const mine = (rows) => rows.filter((r) => r.externalId >= BASE && r.externalId < BASE + 50)
 
 describe('GET /network-alerts', () => {
-  it('ADMIN only', async () => {
-    expect((await get(IDS.tech)).status).toBe(403)
-    expect((await get(IDS.tech, '/count')).status).toBe(403)
-    expect((await get(IDS.tech, `/${fx.cut.id}`)).status).toBe(403)
+  it('ADMIN, TECHNICIAN and AREA_HEAD only; flapping stays ADMIN only', async () => {
+    expect((await get(IDS.surveyor)).status).toBe(403)
+    expect((await get(IDS.surveyor, '/count')).status).toBe(403)
+    expect((await get(IDS.surveyor, `/${fx.cut.id}`)).status).toBe(403)
+    expect((await get(IDS.techIn, '/flaps')).status).toBe(403)
+  })
+
+  // Zone-wise (spec 2026-12-14-network-alerts-technicians): an alert is theirs when one of its zones is one of theirs.
+  it('a technician sees only alerts in their zones, counted the same way', async () => {
+    const res = await get(IDS.techIn, '', { pageSize: 50, q: S })
+    expect(res.status).toBe(200)
+    // The power alert (3) sits on an ambiguous OLT ip; its only customer has no building → Synnefo zone only → not theirs.
+    expect(mine(res.body.data.rows).map((r) => r.externalId)).toEqual([n(2), n(1)])
+    expect(res.body.data.counts.open).toMatchObject({ fiber: 2, power: 0, all: 2 })
+    const away = await get(IDS.tech, '', { pageSize: 50, q: S })
+    expect(mine(away.body.data.rows)).toEqual([])
+    expect(away.body.data.counts.open.all).toBe(0)
+  })
+
+  it('an area head sees alerts in any of their zones', async () => {
+    const res = await get(IDS.head, '', { pageSize: 50, q: S })
+    expect(mine(res.body.data.rows).map((r) => r.externalId)).toEqual([n(2), n(1)])
+  })
+
+  it('an alert outside their zones answers 404; inside, 200', async () => {
+    expect((await get(IDS.tech, `/${fx.cut.id}`)).status).toBe(404)
+    expect((await get(IDS.techIn, `/${fx.cut.id}`)).status).toBe(200)
+  })
+
+  it('/count counts only their alerts', async () => {
+    const inZone = await get(IDS.techIn, '/count')
+    const away = await get(IDS.tech, '/count')
+    expect(inZone.status).toBe(200)
+    // fx.cut: fibre, open 30 min, pushed → a cut now, in techIn's zone only.
+    // The zones are this file's own, so the counts are exact: only fx.cut (fx.fresh is 5 min old).
+    expect(inZone.body.data.fiberCutsNow).toBe(1)
+    expect(away.body.data.fiberCutsNow).toBe(0)
   })
 
   it('lists open ones, newest first, counted by cause, with POP, zones and top buildings', async () => {

@@ -1,9 +1,12 @@
 import { prisma } from '../../lib/prisma.js'
 import { getPush } from '../../lib/push/index.js'
 import { CHANNEL } from '../tracking/tracking-alerts.service.js'
+import { linker } from './incident-link.js'
 
 /**
- * Fibre-cut pushes to every ADMIN phone (spec 2026-12-04-olt-network-alerts-design). Half the portal's fibre incidents
+ * Fibre-cut pushes to every ADMIN phone (spec 2026-12-04-olt-network-alerts-design), and since 14 Dec 2026 to the active
+ * technicians and area heads holding one of the alert's zones — the zones the list shows, so a push never opens an alert
+ * its reader can't see (spec 2026-12-14-network-alerts-technicians). Half the portal's fibre incidents
  * clear within ~16 min (blips, 1–3 Dec 2026), so only one still open after CUT_AFTER_MS is a cut worth a push — once.
  * "Restored" goes only to incidents that got the cut push. Power / unknown never push. A push Expo refuses is NOT
  * marked, so the next pass retries; an accepted one is never sent again.
@@ -64,15 +67,27 @@ async function zoneOf(i) {
   return [...tally.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null
 }
 
-/** `only`: limit the admins to these user ids (tests). */
+/** `only`: limit the people to these user ids (tests). */
 export function createFibreCutPush({ push = getPush(), now = () => new Date(), only } = {}) {
-  async function sendToAdmins(msg) {
+  /** Every active ADMIN, plus active TECHNICIAN / AREA_HEAD users holding one of `zones` (names). */
+  async function send(msg, zones) {
     const tokens = await prisma.staffPushToken.findMany({
-      where: { user: { role: 'ADMIN', isActive: true, ...(only ? { id: { in: only } } : {}) } },
+      where: {
+        user: {
+          isActive: true,
+          ...(only ? { id: { in: only } } : {}),
+          OR: [
+            { role: 'ADMIN' },
+            ...(zones.length ? [{ role: { in: ['TECHNICIAN', 'AREA_HEAD'] }, assignedZones: { some: { name: { in: zones } } } }] : []),
+          ],
+        },
+      },
       select: { token: true },
     })
-    if (!tokens.length) return false
-    const messages = tokens.map((t) => ({ to: t.token, channelId: CHANNEL, sound: 'default', priority: 'high', ...msg }))
+    // One message per device, even if a token were listed twice.
+    const unique = [...new Set(tokens.map((t) => t.token))]
+    if (!unique.length) return false
+    const messages = unique.map((to) => ({ to, channelId: CHANNEL, sound: 'default', priority: 'high', ...msg }))
     const tickets = await push.send(messages)
     const gone = tickets.flatMap((t, i) => (t?.status === 'error' && t.details?.error === 'DeviceNotRegistered' ? [messages[i].to] : []))
     if (gone.length) await prisma.staffPushToken.deleteMany({ where: { token: { in: gone } } })
@@ -95,16 +110,17 @@ export function createFibreCutPush({ push = getPush(), now = () => new Date(), o
         },
       })
       const due = dueNotifications(rows, t)
+      const link = await linker([...due.cuts, ...due.restored])
       let cuts = 0
       let restored = 0
       for (const i of due.cuts) {
-        if (await sendToAdmins(cutMessage(i, await zoneOf(i)))) {
+        if (await send(cutMessage(i, await zoneOf(i)), link(i).zones)) {
           await prisma.oltIncident.update({ where: { id: i.id }, data: { notifiedAt: t } })
           cuts++
         }
       }
       for (const i of due.restored) {
-        if (await sendToAdmins(restoredMessage(i))) {
+        if (await send(restoredMessage(i), link(i).zones)) {
           await prisma.oltIncident.update({ where: { id: i.id }, data: { restoredNotifiedAt: t } })
           restored++
         }
