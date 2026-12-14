@@ -3,6 +3,9 @@ import { prisma } from '../../lib/prisma.js'
 import { istDay } from '../../lib/visit-plan.js'
 import { nameKey, suggestNames } from '../../lib/synnefo-name.js'
 import { creditFor, dayCounts, monthBounds } from './credit.js'
+import { salesScopeIds } from '../../lib/sales-people.js'
+import { customerRepository } from '../customers/customer.repository.js'
+import { customerScope } from '../customers/customer.controller.js'
 
 /**
  * Sales activation dashboard (spec docs/superpowers/specs/2026-12-09-sales-activation-dashboard-design.md).
@@ -23,7 +26,19 @@ const sumRupees = (rows) => (rows.reduce((p, a) => p + Math.round(Number(a.planP
 const activeDays = (rows) => new Set(rows.map((a) => istDay(a.activatedAt))).size
 const byName = (a, b) => a.name.localeCompare(b.name)
 
-export function createSalesDashboardService({ now = () => new Date() } = {}) {
+/**
+ * Synnefo username → our customer id, only for customers this viewer may open — the customer page's own rule
+ * (customer-scope.js), so the details sheet never offers a link that answers "Not available" (11 Dec 2026).
+ */
+async function openableCustomers(actor, usernames) {
+  if (!usernames.length) return new Map()
+  const [rows, scope] = await Promise.all([customerRepository.findManyWithBuilding(usernames), customerScope.of(actor)])
+  return new Map(rows.filter((c) => scope.canRead(c)).map((c) => [c.username, c.id]))
+}
+
+const money = (v) => (v == null ? null : Number(v).toFixed(2))
+
+export function createSalesDashboardService({ now = () => new Date(), customersFor = openableCustomers } = {}) {
   const thisMonth = () => istDay(now()).slice(0, 7)
 
   function requireAdmin(actor) {
@@ -44,16 +59,7 @@ export function createSalesDashboardService({ now = () => new Date() } = {}) {
   const loadPeople = () => prisma.user.findMany({ where: { role: { in: [...SALES_ROLES] } }, select: PEOPLE_SELECT })
 
   /** Ids the actor may see, or null for everyone (ADMIN). */
-  function scopeIds(actor, people) {
-    if (actor.role === 'ADMIN') return null
-    if (actor.role === 'SALES_EXECUTIVE') return new Set([actor.id])
-    if (actor.role === 'TEAM_LEADER') return new Set([actor.id, ...people.filter((p) => p.teamLeaderId === actor.id).map((p) => p.id)])
-    if (actor.role === 'SALES_MANAGER') {
-      const leaders = new Set(people.filter((p) => p.role === 'TEAM_LEADER' && p.managerId === actor.id).map((p) => p.id))
-      return new Set([actor.id, ...people.filter((p) => p.managerId === actor.id || leaders.has(p.teamLeaderId)).map((p) => p.id)])
-    }
-    return new Set()
-  }
+  const scopeIds = salesScopeIds
 
   /** The month's activations, credited, plus every target that month. */
   async function monthData(month) {
@@ -125,11 +131,7 @@ export function createSalesDashboardService({ now = () => new Date() } = {}) {
       const today = istDay(now())
       const data = await monthData(month)
       const mine = data.byUser.get(user.id) ?? []
-      const customers = await prisma.customer.findMany({
-        where: { username: { in: mine.map((a) => a.username) } },
-        select: { id: true, username: true },
-      })
-      const customerOf = new Map(customers.map((c) => [c.username, c.id]))
+      const customerOf = await customersFor(actor, mine.map((a) => a.username))
       const days = dayCounts(mine, month, today)
       return {
         user: { id: user.id, name: user.name, role: user.role },
@@ -145,10 +147,17 @@ export function createSalesDashboardService({ now = () => new Date() } = {}) {
           username: a.username,
           customerName: a.customerName,
           planName: a.planName,
-          planPrice: a.planPrice == null ? null : Number(a.planPrice).toFixed(2),
+          planPrice: money(a.planPrice),
           zone: a.zone,
           operatorName: a.operatorName,
           activatedAt: a.activatedAt.toISOString(),
+          // The details sheet (11 Dec 2026). Never the router serial or the security deposit.
+          mobile: a.mobile,
+          productName: a.productName,
+          sgst: money(a.sgst),
+          cgst: money(a.cgst),
+          expiresAt: a.expiresAt?.toISOString() ?? null,
+          activatedBy: a.activatedBy,
           customerId: customerOf.get(a.username) ?? null,
         })),
       }

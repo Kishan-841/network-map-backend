@@ -13,6 +13,7 @@ const actor = (user) => ({ id: user.id, role: user.role })
 
 async function clean() {
   await prisma.synnefoActivation.deleteMany({ where: ACTS })
+  await prisma.customer.deleteMany({ where: ACTS })
   const users = await prisma.user.findMany({ where: { email: EMAIL }, select: { id: true } })
   const ids = users.map((x) => x.id)
   await prisma.salesTarget.deleteMany({ where: { userId: { in: ids } } })
@@ -25,7 +26,8 @@ const mk = (key, role, name, extra = {}) =>
 const activation = (n, iso, salesPerson, planPrice = '1779.66') =>
   prisma.synnefoActivation.create({
     data: { username: `TST-SA-V${n}`, activatedAt: new Date(iso), salesPerson, salesPersonKey: salesPerson?.trim().replace(/\s+/g, ' ').toLowerCase() ?? null,
-      planPrice, planName: 'P100', zone: 'Z', operatorName: 'OP', customerName: `Cust ${n}`, syncedAt: NOW },
+      planPrice, planName: 'P100', zone: 'Z', operatorName: 'OP', customerName: `Cust ${n}`, syncedAt: NOW,
+      mobile: '9800000000', productName: 'FTTH 100', sgst: '160.17', cgst: '160.17', expiresAt: new Date('2027-06-02T00:00:00Z'), activatedBy: 'ops1', serialNumber: 'SN-SECRET', securityDeposit: '500' },
   })
 
 beforeAll(async () => {
@@ -137,5 +139,25 @@ describe('sales dashboard', () => {
     expect((await service.synnefoNames(actor(u.admin), { userId: e.id })).current).toBeNull()
     await activation(10, '2026-12-09T10:00:00Z', 'Svcback Name') // after the undone hand-over: still C's
     expect((await service.dashboard(actor(u.admin), { month: '2026-12', userId: c.id })).achieved).toBe(2)
+  })
+})
+
+// Every activation opens a details sheet on the dashboard (owner, 11 Dec 2026): its own copied fields, and the
+// customer page link only for someone who may open that customer — never a link that answers "Not available".
+describe('activation details', () => {
+  it('each activation carries what the sheet shows, never the serial or deposit', async () => {
+    const d = await service.dashboard(actor(u.se1), { month: '2026-12' })
+    const a = d.activations.find((x) => x.username === 'TST-SA-V1')
+    expect(a).toMatchObject({ customerName: 'Cust 1', mobile: '9800000000', productName: 'FTTH 100', sgst: '160.17', cgst: '160.17', activatedBy: 'ops1', planName: 'P100', zone: 'Z' })
+    expect(a.expiresAt).toBe('2027-06-02T00:00:00.000Z')
+    expect(a).not.toHaveProperty('serialNumber')
+    expect(a).not.toHaveProperty('securityDeposit')
+  })
+  it('the customer link only when this viewer may open that customer', async () => {
+    const c = await prisma.customer.create({ data: { username: 'TST-SA-V1', name: 'Cust 1', mobile: '9800000000', networkZone: 'NOWHERE ZONE' } })
+    const mine = await service.dashboard(actor(u.se1), { month: '2026-12' })
+    expect(mine.activations.find((x) => x.username === 'TST-SA-V1').customerId).toBeNull()
+    const admin = await service.dashboard(actor(u.admin), { month: '2026-12', userId: u.se1.id })
+    expect(admin.activations.find((x) => x.username === 'TST-SA-V1').customerId).toBe(c.id)
   })
 })

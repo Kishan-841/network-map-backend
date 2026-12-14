@@ -68,7 +68,7 @@ describe('sales photos are SAVED in their permanent form', () => {
       storage: store,
       repo: {
         openVisitFor: vi.fn(async () => null),
-        listBuildings: vi.fn(async () => [{ id: 'b1', buildingName: 'B1', formattedAddress: 'Road' }]),
+        findVisitable: vi.fn(async () => ({ id: 'b1' })),
         createVisit,
       },
     })

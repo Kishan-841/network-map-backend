@@ -7,6 +7,7 @@ import { zoneRepository } from '../zones/zone.repository.js'
 import { getOltReachability, getOpticalLookup } from './optical-lookup.js'
 import { customerRepository } from './customer.repository.js'
 import { createCustomerService } from './customer.service.js'
+import { createCustomerScope } from './customer-scope.js'
 import { csvFilename } from '../../lib/customer-list.js'
 import { customersWorkbook, customerWorkbookFilename } from './customer-workbook.js'
 
@@ -21,9 +22,13 @@ const buildingService = createBuildingService({
   operatorRepository,
 })
 
+/** Who may open which customer — shared with the sales dashboard's activation links (11 Dec 2026). */
+export const customerScope = createCustomerScope({ buildingService, customerRepository })
+
 export const customerService = createCustomerService({
   customerRepository,
   buildingService,
+  customerScope,
   getOpticalLookup,
   getOltReachability,
 })

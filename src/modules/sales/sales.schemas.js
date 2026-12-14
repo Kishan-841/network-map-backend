@@ -117,3 +117,6 @@ export const dashboardQuerySchema = activityQuerySchema
 export const teamLeaderZonesSchema = z.object({
   zoneIds: z.array(z.string().min(1)).max(200),
 })
+
+// Daily activities: building search to visit (11 Dec 2026).
+export const visitSearchQuerySchema = z.object({ q: z.string().trim().min(2).max(80) })

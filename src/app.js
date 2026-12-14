@@ -17,6 +17,7 @@ import { zoneRoutes } from './modules/zones/zone.routes.js'
 import { buildingRoutes } from './modules/buildings/building.routes.js'
 import { permissionBuildingRoutes } from './modules/permission-buildings/permission-building.routes.js'
 import { customerRoutes } from './modules/customers/customer.routes.js'
+import { salesLeadRoutes } from './modules/sales-leads/sales-leads.routes.js'
 import { complaintRoutes } from './modules/complaints/complaints.routes.js'
 import { customerSyncRoutes } from './modules/customer-sync/customer-sync.routes.js'
 import { uploadRoutes } from './modules/uploads/upload.routes.js'
@@ -123,6 +124,7 @@ export function createApp() {
   app.use('/api/v1/buildings', buildingRoutes)
   app.use('/api/v1/permission-buildings', permissionBuildingRoutes)
   app.use('/api/v1/customers', customerRoutes)
+  app.use('/api/v1/sales-leads', salesLeadRoutes)
   app.use('/api/v1/complaints', complaintRoutes)
   app.use('/api/v1/customer-sync', customerSyncRoutes)
   // Before /api/v1/sales so its own router never sees /tasks.

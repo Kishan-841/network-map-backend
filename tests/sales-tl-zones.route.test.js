@@ -112,8 +112,11 @@ describe('checking in', () => {
       .send({ checkOutLat: 18.5, checkOutLng: 73.8 })
   })
 
-  it('outside the pool is a 404', async () => {
-    expect((await checkIn(U.tl, B.outside)).status).toBe(404)
+  // Daily activities (owner, 11 Dec 2026): any approved building may be visited, outside the pool too.
+  it('outside the pool is allowed too', async () => {
+    const res = await checkIn(U.tl, B.outside)
+    expect(res.status).toBe(201)
+    await request(app).post(`/api/v1/sales/visits/${res.body.data.id}/checkout`).set(auth(U.tl)).send({ checkOutLat: 18.5, checkOutLng: 73.8 })
   })
 })
 

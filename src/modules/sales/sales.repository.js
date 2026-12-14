@@ -102,6 +102,20 @@ export const salesRepository = {
     // Societies stay out of the sales views until an ADMIN approves them.
     prisma.building.findMany({ where: VISIBLE_BUILDING, select: buildingCard, orderBy: { buildingName: 'asc' } }),
 
+  // Daily activities (11 Dec 2026): any approved building may be visited — searched by name or address, no holder.
+  searchVisitable: (q) =>
+    prisma.building.findMany({
+      where: andWhere(
+        { OR: [{ buildingName: { contains: q, mode: 'insensitive' } }, { formattedAddress: { contains: q, mode: 'insensitive' } }] },
+        VISIBLE_BUILDING,
+      ),
+      select: { id: true, buildingName: true, formattedAddress: true, zone: { select: { name: true } } },
+      orderBy: { buildingName: 'asc' },
+      take: 20,
+    }),
+  findVisitable: (id) =>
+    prisma.building.findFirst({ where: andWhere({ id }, VISIBLE_BUILDING), select: { id: true, buildingName: true, formattedAddress: true } }),
+
   // Registry search for assignment — name or address, with the current holder.
   searchBuildings: (q) =>
     prisma.building.findMany({

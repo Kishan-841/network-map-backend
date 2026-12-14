@@ -135,6 +135,12 @@ export function createSalesService({ repo = salesRepository, storage = getStorag
     },
 
     /** Search the whole building registry to assign from (a manager / admin). */
+    /** Daily activities: search every approved building to visit (name / address), 20 rows, no holder. */
+    async visitSearch(q) {
+      const rows = await repo.searchVisitable(q)
+      return rows.map((b) => ({ id: b.id, buildingName: b.buildingName, formattedAddress: b.formattedAddress, zoneName: b.zone?.name ?? null }))
+    },
+
     async searchBuildings(q, actor) {
       if (!REGISTRY_ASSIGNERS.includes(actor.role)) throw ApiError.forbidden()
       const query = (q ?? '').trim()
@@ -198,7 +204,9 @@ export function createSalesService({ repo = salesRepository, storage = getStorag
       if (await repo.openVisitFor(actor.id)) {
         throw ApiError.conflict('Check out of your current building before checking into another')
       }
-      const building = await assertBuildingInScope(buildingId, actor)
+      // Any approved building, assigned or not (daily activities, owner 11 Dec 2026).
+      const building = await repo.findVisitable(buildingId)
+      if (!building) throw ApiError.notFound('Building not found')
 
       // A team leader must record who they went with (their own executives) or
       // that they went solo — one or the other, required.
@@ -289,14 +297,20 @@ export function createSalesService({ repo = salesRepository, storage = getStorag
      * `visitId` is given it must be the actor's OPEN visit at this building.
      */
     async createInquiry({ buildingId, customerName, phone, email, visitId, status, followUpAt }, actor) {
-      const building = await assertBuildingInScope(buildingId, actor)
+      // During their own open visit, any building they could visit will do (daily activities, 11 Dec 2026);
+      // without one, the building must be in their pool as before.
+      let building
       let linkedVisitId = null
       if (visitId) {
         const visit = await repo.ownedVisit(visitId, actor.id)
-        if (!visit || visit.checkOutAt || visit.buildingId !== building.id) {
+        if (!visit || visit.checkOutAt || visit.buildingId !== buildingId) {
           throw ApiError.badRequest('Link the inquiry to your open visit at this building')
         }
+        building = await repo.findVisitable(buildingId)
+        if (!building) throw ApiError.notFound('Building not found')
         linkedVisitId = visitId
+      } else {
+        building = await assertBuildingInScope(buildingId, actor)
       }
       return repo.createInquiry({
         buildingId: building.id,

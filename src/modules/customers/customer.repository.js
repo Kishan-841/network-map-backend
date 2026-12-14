@@ -37,6 +37,19 @@ export const customerRepository = {
       },
     }),
 
+  /** Customers by Synnefo username, with the building fields the read rule needs (sales-dashboard links). */
+  findManyWithBuilding: (usernames) =>
+    prisma.customer.findMany({
+      where: { username: { in: usernames } },
+      select: {
+        id: true,
+        username: true,
+        buildingId: true,
+        networkZone: true,
+        building: { select: { id: true, buildingName: true, zoneId: true, createdById: true, source: true, permissionApproval: true } },
+      },
+    }),
+
   /** A building's read-rule fields only (for "put this customer under it"). */
   findBuildingForScope: (id) =>
     prisma.building.findUnique({

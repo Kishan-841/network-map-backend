@@ -220,8 +220,9 @@ describe('field-sales visit tracking (check-in / activity / inquiry / check-out)
     ).toBe(400) // no selfie
   })
 
-  it('cannot check in to a building not in scope (404)', async () => {
-    expect((await request(app).post('/api/v1/sales/visits').set(auth('sales-se3')).send({ buildingId: B1, ...IN })).status).toBe(404)
+  // Any approved building may be visited since 11 Dec 2026 (daily activities); one that doesn't exist is still 404.
+  it('cannot check in to a building that does not exist (404)', async () => {
+    expect((await request(app).post('/api/v1/sales/visits').set(auth('sales-se3')).send({ buildingId: 'no-such-building', ...IN })).status).toBe(404)
   })
 
   it('checks in with location + selfie', async () => {
