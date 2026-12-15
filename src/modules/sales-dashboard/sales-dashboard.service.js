@@ -149,6 +149,11 @@ export function createActivationDashboard(side, { now = () => new Date(), custom
   }
 
   const loadPeople = () => prisma.user.findMany({ where: { role: { in: [...side.roles] } }, select: PEOPLE_SELECT })
+  /**
+   * Name claims of this side's people only: sales and technicians keep separate Synnefo names (a technician may share a
+   * sales person's name; review I1, 15 Dec 2026), so taking, handing over or undoing a name never touches the other side.
+   */
+  const onSide = { user: { role: { in: [...side.roles] } } }
 
   /** Ids the actor may see, or null for everyone (ADMIN). */
   const scopeIds = side.scopeIds
@@ -159,7 +164,7 @@ export function createActivationDashboard(side, { now = () => new Date(), custom
       prisma.synnefoActivation.findMany({ where: { activatedAt: monthBounds(month) }, orderBy: { activatedAt: 'desc' } }),
       // Only this side's people: a technician's name never credits a "Sales person" row, nor the other way round.
       prisma.synnefoNameClaim.findMany({
-        where: { user: { role: { in: [...side.roles] } } },
+        where: onSide,
         select: { userId: true, nameKey: true, validFrom: true, validTo: true },
       }),
       prisma.salesTarget.findMany({ where: { month }, select: { userId: true, activations: true, revenue: true } }),
@@ -357,7 +362,7 @@ export function createActivationDashboard(side, { now = () => new Date(), custom
       const since = new Date(now().getTime() - NAMES_LOOKBACK_MS)
       const [rows, open] = await Promise.all([
         side.nameRows(since),
-        prisma.synnefoNameClaim.findMany({ where: { validTo: null }, select: { userId: true, nameKey: true, synnefoName: true, user: { select: { id: true, name: true } } } }),
+        prisma.synnefoNameClaim.findMany({ where: { validTo: null, ...onSide }, select: { userId: true, nameKey: true, synnefoName: true, user: { select: { id: true, name: true } } } }),
       ])
       const seen = new Map()
       for (const r of rows) {
@@ -387,10 +392,10 @@ export function createActivationDashboard(side, { now = () => new Date(), custom
       const key = nameKey(synnefoName)
       const at = now()
       return prisma.$transaction(async (tx) => {
-        const mine = await tx.synnefoNameClaim.findFirst({ where: { userId, validTo: null } })
+        const mine = await tx.synnefoNameClaim.findFirst({ where: { userId, validTo: null, ...onSide } })
         if (key && mine?.nameKey === key) return { current: mine.synnefoName }
         if (key) {
-          const theirs = await tx.synnefoNameClaim.findFirst({ where: { nameKey: key, validTo: null, userId: { not: userId } }, include: { user: { select: { name: true } } } })
+          const theirs = await tx.synnefoNameClaim.findFirst({ where: { nameKey: key, validTo: null, userId: { not: userId }, ...onSide }, include: { user: { select: { name: true } } } })
           if (theirs && !handOver) throw ApiError.conflict(`This Synnefo name belongs to ${theirs.user.name}`)
           if (theirs) await tx.synnefoNameClaim.update({ where: { id: theirs.id }, data: { validTo: at } })
         }
@@ -398,13 +403,13 @@ export function createActivationDashboard(side, { now = () => new Date(), custom
           // The current name was a wrong pick (review I1): remove the claim as if it never was, and if it had been
           // handed over from someone, give it back to them — otherwise its history would stay with the wrong person.
           await tx.synnefoNameClaim.delete({ where: { id: mine.id } })
-          const before = await tx.synnefoNameClaim.findFirst({ where: { nameKey: mine.nameKey, userId: { not: userId }, validTo: mine.validFrom } })
-          const openNow = await tx.synnefoNameClaim.findFirst({ where: { nameKey: mine.nameKey, validTo: null } })
+          const before = await tx.synnefoNameClaim.findFirst({ where: { nameKey: mine.nameKey, userId: { not: userId }, validTo: mine.validFrom, ...onSide } })
+          const openNow = await tx.synnefoNameClaim.findFirst({ where: { nameKey: mine.nameKey, validTo: null, ...onSide } })
           if (before && !openNow && before.userId !== userId) await tx.synnefoNameClaim.update({ where: { id: before.id }, data: { validTo: null } })
         } else if (mine) await tx.synnefoNameClaim.update({ where: { id: mine.id }, data: { validTo: at } })
         if (!key) return { current: null }
         const earlier = await tx.synnefoNameClaim.findFirst({
-          where: { nameKey: key, userId: { not: userId }, validTo: { not: null } },
+          where: { nameKey: key, userId: { not: userId }, validTo: { not: null }, ...onSide },
           orderBy: { validTo: 'desc' },
           select: { validTo: true },
         })

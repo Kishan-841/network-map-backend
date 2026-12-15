@@ -132,4 +132,22 @@ describe('technician dashboard', () => {
     expect(set.status).toBe(200)
     expect(set.body.data.current).toBe(`${S} LONER TECH`)
   })
+
+  // Review I1: the two sides keep separate Synnefo names — a technician can share a sales person's name.
+  it("a technician named like a sales person: both keep their name and their credit", async () => {
+    const twin = await mk('twin', 'TECHNICIAN', { managerId: u.head.id })
+    const patch = (body) => request(app).patch(`/api/v1/technician-dashboard/users/${twin.id}/synnefo-name`).set(...as(u.admin.id)).send(body)
+    // No 409 and no hand-over needed: the sales person's claim is on the other side.
+    const set = await patch({ synnefoName: NAME.se })
+    expect(set.status).toBe(200)
+    const open = await prisma.synnefoNameClaim.findMany({ where: { nameKey: NAME.se.toLowerCase(), validTo: null } })
+    expect(open.map((c) => c.userId).sort()).toEqual([u.se.id, twin.id].sort())
+    await activation({ addedBy: NAME.se })
+    expect((await get(twin, '')).body.data.achieved).toBe(1)
+    expect((await request(app).get('/api/v1/sales-dashboard').set(...as(u.se.id))).body.data.achieved).toBe(1)
+    // The picker does not say the name is taken.
+    const names = await get(u.admin, '/synnefo-names', { userId: u.tech2.id })
+    expect(names.body.data.all.find((x) => x.name.toLowerCase() === NAME.se.toLowerCase())?.claimedBy?.id).toBe(twin.id)
+  })
 })
+
