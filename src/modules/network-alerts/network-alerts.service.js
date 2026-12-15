@@ -179,7 +179,9 @@ export function createNetworkAlertsService({ client, now = () => new Date() } = 
     async count(actor) {
       const mine = await zonesOf(actor)
       const t = now()
-      return { fiberCutsNow: (mine == null ? await counts(t) : await scopedCounts(mine, t)).fiberCutsNow }
+      const c = mine == null ? await counts(t) : await scopedCounts(mine, t)
+      // `open`: every open alert they can see — the Menu badge (spec 2026-12-15-network-alerts-push-all).
+      return { fiberCutsNow: c.fiberCutsNow, open: c.open.all }
     },
   }
 }
