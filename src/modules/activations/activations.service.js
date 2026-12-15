@@ -1,6 +1,8 @@
 import { ApiError } from '../../lib/api-error.js'
 import { prisma } from '../../lib/prisma.js'
 import { addDays, istDay } from '../../lib/visit-plan.js'
+import { nameKey } from '../../lib/synnefo-name.js'
+import { creditFor } from '../sales-dashboard/credit.js'
 
 /**
  * Activations (owner, 4 Dec 2026): customers by the day Synnefo activated them (`planActivatedAt`, IST days), each
@@ -8,6 +10,7 @@ import { addDays, istDay } from '../../lib/visit-plan.js'
  * days from enquiry to activation. Walk-ins and customers older than the enquiry mirror have none.
  *
  * Who: ADMIN, AREA_HEAD, TECHNICIAN (like enquiries); which customers: the customer read rule (customer-scope.js).
+ * An AREA_HEAD sees only what they or their technicians activated (owner, 15 Dec 2026) — see `doneByTeam`.
  * A period holds at most a month of activations (hundreds), so the period is loaded once and filtered, counted and
  * paged in memory.
  */
@@ -39,6 +42,35 @@ export function createActivationsService({ customerScope, now = Date.now }) {
   async function scopeWhere(actor) {
     if (!ROLES.has(actor?.role)) throw ApiError.forbidden('Activations are for technicians, area heads and admins')
     return (await customerScope.of(actor)).where()
+  }
+
+  /**
+   * Area heads (owner, 15 Dec 2026): only activations done by their technicians or themselves — Synnefo's "Added by"
+   * matched to their Names in Synnefo with the dated claims the technician dashboard uses — still within their zones
+   * (the customer rule). Sales executives' activations belong to team leaders and the admin. Other roles: no extra
+   * filter. Returns a Prisma filter on the customer's username over the IST days [fromDay, toDayExclusive).
+   */
+  async function doneByTeam(actor, fromDay, toDayExclusive) {
+    if (actor.role !== 'AREA_HEAD') return {}
+    const team = await prisma.user.findMany({
+      where: { OR: [{ id: actor.id }, { role: 'TECHNICIAN', managerId: actor.id }] },
+      select: { id: true },
+    })
+    const ids = team.map((u) => u.id)
+    const [claims, activations] = await Promise.all([
+      // Technicians' and area heads' names only: a sales person may hold the same name (names are split by side).
+      prisma.synnefoNameClaim.findMany({
+        where: { userId: { in: ids }, user: { role: { in: ['TECHNICIAN', 'AREA_HEAD'] } } },
+        select: { userId: true, nameKey: true, validFrom: true, validTo: true },
+      }),
+      prisma.synnefoActivation.findMany({
+        where: { activatedAt: range(fromDay, toDayExclusive), addedBy: { not: null } },
+        select: { username: true, activatedAt: true, addedBy: true },
+      }),
+    ])
+    const { byUser } = creditFor(activations, claims, (a) => nameKey(a.addedBy))
+    const usernames = [...new Set(ids.flatMap((id) => (byUser.get(id) ?? []).map((a) => a.username)))]
+    return { username: { in: usernames } }
   }
 
   async function counts(scope) {
@@ -109,7 +141,7 @@ export function createActivationsService({ customerScope, now = Date.now }) {
      *   source?: 'enquiry'|'none', q?: string, page?: number, pageSize?: number }} query
      */
     async list(actor, { day, month, from, to, zone, leadSource, salesExecutive, source, q, page = 1, pageSize = 30 }) {
-      const scope = await scopeWhere(actor)
+      let scope = await scopeWhere(actor)
       let period
       if (month) period = { from: monthStart(month), to: addDays(monthStart(nextMonth(month)), -1) }
       else if (from && to) period = { from, to }
@@ -118,6 +150,15 @@ export function createActivationsService({ customerScope, now = Date.now }) {
         period = { from: d, to: d }
       }
       const when = range(period.from, addDays(period.to, 1))
+      // One team filter for the period and the today / yesterday / this-month counts.
+      const today = istDay(new Date(now()))
+      const thisMonth = monthStart(today.slice(0, 7))
+      const team = await doneByTeam(
+        actor,
+        [period.from, addDays(today, -1), thisMonth].sort()[0],
+        [addDays(period.to, 1), monthStart(nextMonth(today.slice(0, 7)))].sort().at(-1),
+      )
+      scope = { AND: [scope, team] }
       const [customers, totals] = await Promise.all([
         prisma.customer.findMany({
           where: { AND: [scope, { planActivatedAt: when }] },
@@ -194,7 +235,8 @@ export function createActivationsService({ customerScope, now = Date.now }) {
     async count(actor) {
       const scope = await scopeWhere(actor)
       const today = istDay(new Date(now()))
-      return { today: await prisma.customer.count({ where: { AND: [scope, { planActivatedAt: range(today, addDays(today, 1)) }] } }) }
+      const team = await doneByTeam(actor, today, addDays(today, 1))
+      return { today: await prisma.customer.count({ where: { AND: [scope, team, { planActivatedAt: range(today, addDays(today, 1)) }] } }) }
     },
   }
 }

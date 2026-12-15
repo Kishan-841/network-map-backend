@@ -132,7 +132,8 @@ describe('GET /activations', () => {
     expect(names(await get(IDS.admin, { q: S }))).toEqual(['t1', 't2', 'w1'])
   })
   it('an area head: their zones only; a zone filter never widens', async () => {
-    expect(names(await get(IDS.head))).toEqual(['w1'])
+    // w1 is in their zone but nobody of theirs activated it (15 Dec 2026: see the area-head block below).
+    expect(names(await get(IDS.head))).not.toContain('t1')
     expect(names(await get(IDS.head, { zone: `${S} NANDED` }))).toEqual([])
   })
   it('search by name, username or phone', async () => {
@@ -175,5 +176,57 @@ describe('GET /activations/count', () => {
   it('today in my zones', async () => {
     const r = await request(app).get('/api/v1/activations/count').set(...as(IDS.tech))
     expect(r.body.data).toEqual({ today: 2 })
+  })
+})
+
+// Area heads see only activations done by their technicians or themselves (owner, 15 Dec 2026): Synnefo's "Added by"
+// matched to their Names in Synnefo (dated claims, as on the technician dashboard), still only in their zones. Sales
+// executives' activations are the team leaders' and the admin's, not the area head's.
+describe('area head: their technicians and themselves, in their zones (15 Dec 2026)', () => {
+  // Letters only: other test files search Synnefo names, and digits would match theirs.
+  const L = [...String(Date.now())].map((d) => 'abcdefghij'[Number(d)]).join('')
+  const NAME = { head: `Head ${L}`, tech: `Tech ${L}`, other: `Other ${L}`, office: `Office ${L}` }
+  const ids = { tech: `${S}-ah-tech`, other: `${S}-ah-other` }
+  const since = new Date('2026-01-01T00:00:00Z')
+  beforeAll(async () => {
+    const { nameKey } = await import('../src/lib/synnefo-name.js')
+    await prisma.user.create({ data: { id: ids.tech, name: ids.tech, email: `${ids.tech}@t.local`, passwordHash: 'x', role: 'TECHNICIAN', managerId: IDS.head } })
+    await prisma.user.create({ data: { id: ids.other, name: ids.other, email: `${ids.other}@t.local`, passwordHash: 'x', role: 'TECHNICIAN' } })
+    const claim = (userId, name) => prisma.synnefoNameClaim.create({ data: { userId, synnefoName: name, nameKey: nameKey(name), validFrom: since, setById: IDS.admin } })
+    await claim(IDS.head, NAME.head)
+    await claim(ids.tech, NAME.tech)
+    await claim(ids.other, NAME.other)
+    const cust = (u, zone) =>
+      prisma.customer.create({ data: { username: `${S}-${u}`, name: `Cust ${u}`, mobile: '9800000000', networkZone: zone, planName: 'GZ 100', planActivatedAt: at(TODAY) } })
+    const act = (u, over) =>
+      prisma.synnefoActivation.create({ data: { username: `${S}-${u}`, activatedAt: at(TODAY), syncedAt: new Date(), planName: '100MBPS_UL_3M_SO', ...over } })
+    for (const [u, zone, over] of [
+      ['ah-tech', `${S} WALUJ`, { addedBy: NAME.tech }],
+      ['ah-self', `${S} WALUJ`, { addedBy: ` ${NAME.head.toUpperCase()} ` }],
+      ['ah-other', `${S} WALUJ`, { addedBy: NAME.other }],
+      ['ah-sales', `${S} WALUJ`, { addedBy: NAME.office, salesPerson: 'Some Sales Exec' }],
+      ['ah-away', `${S} NANDED`, { addedBy: NAME.tech }],
+    ]) {
+      await cust(u, zone)
+      await act(u, over)
+    }
+  })
+  afterAll(async () => {
+    await prisma.synnefoActivation.deleteMany({ where: { username: { startsWith: S } } })
+    await prisma.synnefoNameClaim.deleteMany({ where: { userId: { in: [IDS.head, ids.tech, ids.other] } } })
+    await prisma.user.deleteMany({ where: { id: { in: Object.values(ids) } } })
+  })
+
+  it("lists only their technicians' and their own activations, in their zones", async () => {
+    // Not w1 (nobody credited), not another area's technician, not a sales activation, not outside their zones.
+    expect(names(await get(IDS.head))).toEqual(['ah-self', 'ah-tech'])
+    expect((await get(IDS.head)).body.data.counts.today).toBe(2)
+  })
+  it('the Today tile count agrees', async () => {
+    const r = await request(app).get('/api/v1/activations/count').set(...as(IDS.head))
+    expect(r.body.data).toEqual({ today: 2 })
+  })
+  it('the admin still sees every activation', async () => {
+    expect(names(await get(IDS.admin, { zone: `${S} WALUJ` }))).toEqual(['ah-other', 'ah-sales', 'ah-self', 'ah-tech', 'w1'])
   })
 })
