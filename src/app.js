@@ -1,6 +1,6 @@
 import { enquiryRoutes } from './modules/enquiries/enquiries.routes.js'
 import { activationRoutes } from './modules/activations/activations.routes.js'
-import { salesDashboardRoutes } from './modules/sales-dashboard/sales-dashboard.routes.js'
+import { salesDashboardRoutes, technicianDashboardRoutes } from './modules/sales-dashboard/sales-dashboard.routes.js'
 import { networkAlertRoutes } from './modules/network-alerts/network-alerts.routes.js'
 import path from 'node:path'
 import express from 'express'
@@ -104,6 +104,7 @@ export function createApp() {
   app.use('/api/v1/enquiries', enquiryRoutes)
   app.use('/api/v1/activations', activationRoutes)
   app.use('/api/v1/sales-dashboard', salesDashboardRoutes)
+  app.use('/api/v1/technician-dashboard', technicianDashboardRoutes)
   app.use('/api/v1/network-alerts', networkAlertRoutes)
   // External partners — a separate auth surface with its own token audience.
   app.use('/api/v1/partner-auth', partnerAuthRoutes)
