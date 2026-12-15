@@ -16,6 +16,7 @@ import { customerScope } from '../customers/customer.controller.js'
  * scope answers 404; any other role 403. Past months use today's team structure (owner, 9 Dec 2026).
  */
 export const SALES_ROLES = new Set(['SALES_EXECUTIVE', 'TEAM_LEADER', 'SALES_MANAGER'])
+export const TECH_ROLES = new Set(['TECHNICIAN', 'AREA_HEAD'])
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/
 const NAMES_LOOKBACK_MS = 90 * 86_400_000
 const EPOCH = new Date(0)
@@ -38,14 +39,105 @@ async function openableCustomers(actor, usernames) {
 
 const money = (v) => (v == null ? null : Number(v).toFixed(2))
 
-export function createSalesDashboardService({ now = () => new Date(), customersFor = openableCustomers } = {}) {
+/**
+ * One engine, two sides (spec 2026-12-15-technician-activations-design): who is on it, which Synnefo column credits
+ * them, who sees whom, the team groups, and who sets targets. The sales side is the dashboard as it was.
+ */
+export const SALES_SIDE = {
+  roles: SALES_ROLES,
+  who: 'Sales user',
+  viewerError: 'The sales dashboard is for the sales team and admins',
+  keyOf: (a) => a.salesPersonKey,
+  /** Names offered in the Synnefo-name picker: [{ name, key }], newest first. */
+  nameRows: async (since) =>
+    (
+      await prisma.synnefoActivation.findMany({
+        where: { activatedAt: { gte: since }, salesPersonKey: { not: null } },
+        select: { salesPerson: true, salesPersonKey: true },
+        orderBy: { activatedAt: 'desc' },
+      })
+    ).map((r) => ({ name: r.salesPerson, key: r.salesPersonKey })),
+  scopeIds: salesScopeIds,
+  soloRole: 'SALES_EXECUTIVE',
+  teamViewers: ['ADMIN', 'SALES_MANAGER', 'TEAM_LEADER'],
+  teamViewerError: 'Team views are for team leaders, managers and admins',
+  targetSetters: ['ADMIN', 'SALES_MANAGER', 'TEAM_LEADER'],
+  targetSetterError: 'Only an admin, sales manager or team leader can set targets',
+  ownTargetError: 'Your own target is set by your manager or an admin',
+  /** [{ title, leaderId, users }] — TL: their team; SM: their leaders' teams + "Direct to"; ADMIN: everyone. */
+  teams(actor, people) {
+    const leader = (tl) => ({ title: `${tl.name}'s team`, leaderId: tl.id, users: [tl, ...people.filter((p) => p.teamLeaderId === tl.id)] })
+    const manager = (sm) => [
+      ...people.filter((p) => p.role === 'TEAM_LEADER' && p.managerId === sm.id).sort(byName).map(leader),
+      {
+        title: `Direct to ${sm.name}`,
+        leaderId: sm.id,
+        users: [sm, ...people.filter((p) => p.role === 'SALES_EXECUTIVE' && p.managerId === sm.id && !p.teamLeaderId)],
+      },
+    ]
+    const me = people.find((p) => p.id === actor.id)
+    if (actor.role === 'TEAM_LEADER') return [leader(me)]
+    if (actor.role === 'SALES_MANAGER') return manager(me)
+    const out = []
+    for (const sm of people.filter((p) => p.role === 'SALES_MANAGER').sort(byName)) out.push(...manager(sm))
+    for (const tl of people.filter((p) => p.role === 'TEAM_LEADER' && !p.managerId).sort(byName)) out.push(leader(tl))
+    const loose = people.filter((p) => p.role === 'SALES_EXECUTIVE' && !p.managerId && !p.teamLeaderId)
+    if (loose.length) out.push({ title: 'No team', leaderId: null, users: loose })
+    return out
+  },
+}
+
+/** Technicians and area heads, credited by Synnefo's "Added by" (spec 2026-12-15-technician-activations-design). */
+export const TECH_SIDE = {
+  roles: TECH_ROLES,
+  who: 'Technician',
+  viewerError: 'Technician activations are for technicians, area heads and admins',
+  keyOf: (a) => nameKey(a.addedBy),
+  nameRows: async (since) =>
+    (
+      await prisma.synnefoActivation.findMany({
+        where: { activatedAt: { gte: since }, addedBy: { not: null } },
+        select: { addedBy: true },
+        orderBy: { activatedAt: 'desc' },
+      })
+    )
+      .map((r) => ({ name: r.addedBy.trim().replace(/\s+/g, ' '), key: nameKey(r.addedBy) }))
+      .filter((r) => r.key),
+  /** ADMIN everyone; AREA_HEAD self + technicians reporting to them (managerId); TECHNICIAN self. */
+  scopeIds(actor, people) {
+    if (actor.role === 'ADMIN') return null
+    if (actor.role === 'TECHNICIAN') return new Set([actor.id])
+    if (actor.role === 'AREA_HEAD') return new Set([actor.id, ...people.filter((p) => p.managerId === actor.id).map((p) => p.id)])
+    return new Set()
+  },
+  soloRole: 'TECHNICIAN',
+  teamViewers: ['ADMIN', 'AREA_HEAD'],
+  teamViewerError: 'Team views are for area heads and admins',
+  targetSetters: ['ADMIN', 'AREA_HEAD'],
+  targetSetterError: 'Only an admin or area head can set targets',
+  ownTargetError: 'Your own target is set by an admin',
+  teams(actor, people) {
+    const head = (h) => ({ title: `${h.name}'s team`, leaderId: h.id, users: [h, ...people.filter((p) => p.role === 'TECHNICIAN' && p.managerId === h.id)] })
+    if (actor.role === 'AREA_HEAD') return [head(people.find((p) => p.id === actor.id))]
+    const heads = people.filter((p) => p.role === 'AREA_HEAD').sort(byName)
+    const ids = new Set(heads.map((h) => h.id))
+    const loose = people.filter((p) => p.role === 'TECHNICIAN' && !ids.has(p.managerId))
+    return [...heads.map(head), ...(loose.length ? [{ title: 'No area head', leaderId: null, users: loose }] : [])]
+  },
+}
+
+export function createSalesDashboardService(opts = {}) {
+  return createActivationDashboard(SALES_SIDE, opts)
+}
+
+export function createActivationDashboard(side, { now = () => new Date(), customersFor = openableCustomers } = {}) {
   const thisMonth = () => istDay(now()).slice(0, 7)
 
   function requireAdmin(actor) {
     if (actor?.role !== 'ADMIN') throw ApiError.forbidden('Only an admin can do that')
   }
   function requireSalesViewer(actor) {
-    if (actor?.role !== 'ADMIN' && !SALES_ROLES.has(actor?.role)) throw ApiError.forbidden('The sales dashboard is for the sales team and admins')
+    if (actor?.role !== 'ADMIN' && !side.roles.has(actor?.role)) throw ApiError.forbidden(side.viewerError)
   }
 
   async function checkMonth(month) {
@@ -56,19 +148,23 @@ export function createSalesDashboardService({ now = () => new Date(), customersF
     if (month < earliest) throw ApiError.badRequest('No data for that month')
   }
 
-  const loadPeople = () => prisma.user.findMany({ where: { role: { in: [...SALES_ROLES] } }, select: PEOPLE_SELECT })
+  const loadPeople = () => prisma.user.findMany({ where: { role: { in: [...side.roles] } }, select: PEOPLE_SELECT })
 
   /** Ids the actor may see, or null for everyone (ADMIN). */
-  const scopeIds = salesScopeIds
+  const scopeIds = side.scopeIds
 
   /** The month's activations, credited, plus every target that month. */
   async function monthData(month) {
     const [activations, claims, targets] = await Promise.all([
       prisma.synnefoActivation.findMany({ where: { activatedAt: monthBounds(month) }, orderBy: { activatedAt: 'desc' } }),
-      prisma.synnefoNameClaim.findMany({ select: { userId: true, nameKey: true, validFrom: true, validTo: true } }),
+      // Only this side's people: a technician's name never credits a "Sales person" row, nor the other way round.
+      prisma.synnefoNameClaim.findMany({
+        where: { user: { role: { in: [...side.roles] } } },
+        select: { userId: true, nameKey: true, validFrom: true, validTo: true },
+      }),
       prisma.salesTarget.findMany({ where: { month }, select: { userId: true, activations: true, revenue: true } }),
     ])
-    const { byUser, unassigned } = creditFor(activations, claims)
+    const { byUser, unassigned } = creditFor(activations, claims, side.keyOf)
     return {
       byUser,
       unassigned,
@@ -119,20 +215,6 @@ export function createSalesDashboardService({ now = () => new Date(), customersF
     return set.length ? money(set.reduce((p, id) => p + Math.round(data.revenueTargets.get(id) * 100), 0) / 100) : null
   }
 
-  /** A team leader's group: themselves + their executives. */
-  const leaderGroup = (tl, people, data, month, today, actor) =>
-    group(`${tl.name}'s team`, tl.id, [tl, ...people.filter((p) => p.teamLeaderId === tl.id)], data, month, today, actor)
-
-  /** A manager's groups: one per team leader, then "Direct to <manager>" (the manager + executives with no leader). */
-  function managerGroups(sm, people, data, month, today, actor) {
-    const leaders = people.filter((p) => p.role === 'TEAM_LEADER' && p.managerId === sm.id).sort(byName)
-    const direct = people.filter((p) => p.role === 'SALES_EXECUTIVE' && p.managerId === sm.id && !p.teamLeaderId)
-    return [
-      ...leaders.map((tl) => leaderGroup(tl, people, data, month, today, actor)),
-      group(`Direct to ${sm.name}`, sm.id, [sm, ...direct], data, month, today, actor),
-    ]
-  }
-
   return {
     async dashboard(actor, { month = thisMonth(), userId } = {}) {
       requireSalesViewer(actor)
@@ -141,7 +223,7 @@ export function createSalesDashboardService({ now = () => new Date(), customersF
       const targetId = userId ?? actor.id
       const user = people.find((p) => p.id === targetId)
       const scope = scopeIds(actor, people)
-      if (!user || (scope && !scope.has(user.id))) throw ApiError.notFound('Sales user not found')
+      if (!user || (scope && !scope.has(user.id))) throw ApiError.notFound(`${side.who} not found`)
       const today = istDay(now())
       const data = await monthData(month)
       const mine = data.byUser.get(user.id) ?? []
@@ -190,11 +272,11 @@ export function createSalesDashboardService({ now = () => new Date(), customersF
       const scope = scopeIds(actor, people)
       const data = await monthData(month)
       const today = istDay(now())
-      const alone = actor.role === 'SALES_EXECUTIVE' ? (userId ?? actor.id) : userId
+      const alone = actor.role === side.soloRole ? (userId ?? actor.id) : userId
       let ids
       if (alone) {
         const user = people.find((p) => p.id === alone)
-        if (!user || (scope && !scope.has(user.id))) throw ApiError.notFound('Sales user not found')
+        if (!user || (scope && !scope.has(user.id))) throw ApiError.notFound(`${side.who} not found`)
         ids = [user.id]
       } else {
         // Like the team page: people who left show only if they sold or had a target this month.
@@ -219,22 +301,12 @@ export function createSalesDashboardService({ now = () => new Date(), customersF
     },
 
     async team(actor, { month = thisMonth(), teamLeaderId } = {}) {
-      if (!['ADMIN', 'SALES_MANAGER', 'TEAM_LEADER'].includes(actor?.role)) throw ApiError.forbidden('Team views are for team leaders, managers and admins')
+      if (!side.teamViewers.includes(actor?.role)) throw ApiError.forbidden(side.teamViewerError)
       await checkMonth(month)
       const people = await loadPeople()
       const today = istDay(now())
       const data = await monthData(month)
-      const me = people.find((p) => p.id === actor.id)
-      let groups
-      if (actor.role === 'TEAM_LEADER') groups = [leaderGroup(me, people, data, month, today, actor)]
-      else if (actor.role === 'SALES_MANAGER') groups = managerGroups(me, people, data, month, today, actor)
-      else {
-        groups = []
-        for (const sm of people.filter((p) => p.role === 'SALES_MANAGER').sort(byName)) groups.push(...managerGroups(sm, people, data, month, today, actor))
-        for (const tl of people.filter((p) => p.role === 'TEAM_LEADER' && !p.managerId).sort(byName)) groups.push(leaderGroup(tl, people, data, month, today, actor))
-        const loose = people.filter((p) => p.role === 'SALES_EXECUTIVE' && !p.managerId && !p.teamLeaderId)
-        if (loose.length) groups.push(group('No team', null, loose, data, month, today, actor))
-      }
+      let groups = side.teams(actor, people).map((t) => group(t.title, t.leaderId, t.users, data, month, today, actor))
       if (teamLeaderId) groups = groups.filter((g) => g.leaderId === teamLeaderId)
       return { month, groups: groups.filter((g) => g.members.length) }
     },
@@ -262,12 +334,12 @@ export function createSalesDashboardService({ now = () => new Date(), customersF
      * the saved value, null clears it.
      */
     async setTarget(actor, { userId, month, activations, revenue }) {
-      if (!['ADMIN', 'SALES_MANAGER', 'TEAM_LEADER'].includes(actor?.role)) throw ApiError.forbidden('Only an admin, sales manager or team leader can set targets')
-      if (actor.role !== 'ADMIN' && userId === actor.id) throw ApiError.forbidden('Your own target is set by your manager or an admin')
+      if (!side.targetSetters.includes(actor?.role)) throw ApiError.forbidden(side.targetSetterError)
+      if (actor.role !== 'ADMIN' && userId === actor.id) throw ApiError.forbidden(side.ownTargetError)
       if (!MONTH_RE.test(month ?? '')) throw ApiError.badRequest('Month must look like 2026-12')
       const people = await loadPeople()
       const scope = scopeIds(actor, people)
-      if (!people.some((p) => p.id === userId) || (scope && !scope.has(userId))) throw ApiError.notFound('Sales user not found')
+      if (!people.some((p) => p.id === userId) || (scope && !scope.has(userId))) throw ApiError.notFound(`${side.who} not found`)
       const rev = revenue === undefined ? {} : { revenue }
       const row = await prisma.salesTarget.upsert({
         where: { userId_month: { userId, month } },
@@ -284,18 +356,14 @@ export function createSalesDashboardService({ now = () => new Date(), customersF
       if (!user) throw ApiError.notFound('User not found')
       const since = new Date(now().getTime() - NAMES_LOOKBACK_MS)
       const [rows, open] = await Promise.all([
-        prisma.synnefoActivation.findMany({
-          where: { activatedAt: { gte: since }, salesPersonKey: { not: null } },
-          select: { salesPerson: true, salesPersonKey: true },
-          orderBy: { activatedAt: 'desc' },
-        }),
+        side.nameRows(since),
         prisma.synnefoNameClaim.findMany({ where: { validTo: null }, select: { userId: true, nameKey: true, synnefoName: true, user: { select: { id: true, name: true } } } }),
       ])
       const seen = new Map()
       for (const r of rows) {
-        const s = seen.get(r.salesPersonKey) ?? { name: r.salesPerson, count: 0 } // newest spelling first
+        const s = seen.get(r.key) ?? { name: r.name, count: 0 } // newest spelling first
         s.count += 1
-        seen.set(r.salesPersonKey, s)
+        seen.set(r.key, s)
       }
       const holder = new Map(open.map((c) => [c.nameKey, c.user]))
       const all = [...seen.entries()].map(([key, s]) => ({ name: s.name, count: s.count, claimedBy: holder.get(key) ?? null })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
@@ -315,7 +383,7 @@ export function createSalesDashboardService({ now = () => new Date(), customersF
     async setSynnefoName(actor, { userId, synnefoName, handOver = false, mistake = false }) {
       requireAdmin(actor)
       const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, role: true } })
-      if (!user || !SALES_ROLES.has(user.role)) throw ApiError.badRequest('Synnefo names are for sales users')
+      if (!user || !side.roles.has(user.role)) throw ApiError.badRequest(`These Synnefo names are for ${side.who.toLowerCase()}s`)
       const key = nameKey(synnefoName)
       const at = now()
       return prisma.$transaction(async (tx) => {
@@ -349,3 +417,4 @@ export function createSalesDashboardService({ now = () => new Date(), customersF
 }
 
 export const salesDashboardService = createSalesDashboardService()
+export const technicianDashboardService = createActivationDashboard(TECH_SIDE)

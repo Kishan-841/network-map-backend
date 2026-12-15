@@ -2,10 +2,10 @@ import { addDays, istDay } from '../../lib/visit-plan.js'
 
 /**
  * Who gets credit for an activation (spec docs/superpowers/specs/2026-12-09-sales-activation-dashboard-design.md §5):
- * the user whose Synnefo-name claim has the activation's salesPersonKey and whose window [validFrom, validTo) holds
- * its activatedAt. Blank or unclaimed → nobody (the admin's Unassigned list).
+ * the user whose Synnefo-name claim has the activation's key — `keyOf`: salesPersonKey for sales, the "Added by" name
+ * for technicians (spec 2026-12-15-technician-activations) — and whose window [validFrom, validTo) holds its activatedAt. Blank or unclaimed → nobody (the admin's Unassigned list).
  */
-export function creditFor(activations, claims) {
+export function creditFor(activations, claims, keyOf = (a) => a.salesPersonKey) {
   const byKey = new Map()
   for (const c of claims) {
     if (!byKey.has(c.nameKey)) byKey.set(c.nameKey, [])
@@ -15,7 +15,7 @@ export function creditFor(activations, claims) {
   const unassigned = []
   for (const a of activations) {
     const t = a.activatedAt.getTime()
-    const holder = (byKey.get(a.salesPersonKey) ?? []).find(
+    const holder = (byKey.get(keyOf(a)) ?? []).find(
       (c) => c.validFrom.getTime() <= t && (c.validTo == null || t < c.validTo.getTime()),
     )
     if (!holder) {
