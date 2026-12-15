@@ -27,7 +27,7 @@ const fixedMessage = (err) => (err instanceof PortalError ? err.message : 'Netwo
 const same = (a, b) => FIELDS.every((k) => (a[k] instanceof Date || b[k] instanceof Date ? new Date(a[k] ?? 0).getTime() === new Date(b[k] ?? 0).getTime() : (a[k] ?? null) === (b[k] ?? null)))
 
 export function createNetworkAlertsSync({ client, now = () => new Date(), scope = {}, stateId = NETWORK_ALERTS_SYNC_ID, notify } = {}) {
-  const pushes = notify ?? ((s) => createFibreCutPush({ now }).run(s).then((r) => r.cuts + r.restored))
+  const pushes = notify ?? ((s) => createFibreCutPush({ now }).run(s).then((r) => r.fresh + r.cuts + r.restored))
   let running = null
   let timer = null
   let stopped = true

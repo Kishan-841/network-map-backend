@@ -108,6 +108,9 @@ describe('GET /network-alerts', () => {
     // The zones are this file's own, so the counts are exact: only fx.cut (fx.fresh is 5 min old).
     expect(inZone.body.data.fiberCutsNow).toBe(1)
     expect(away.body.data.fiberCutsNow).toBe(0)
+    // The Menu badge (spec 2026-12-15-network-alerts-push-all): every open alert they can see — fx.cut and fx.fresh.
+    expect(inZone.body.data.open).toBe(2)
+    expect(away.body.data.open).toBe(0)
   })
 
   it('lists open ones, newest first, counted by cause, with POP, zones and top buildings', async () => {

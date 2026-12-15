@@ -81,7 +81,7 @@ describe('dueNotifications / durationText', () => {
   })
   it('resolved without a cut push → no restored; with one → restored once', () => {
     const r = { ...base, state: 'resolved', openedAt: ago(30), resolvedAt: ago(25) }
-    expect(dueNotifications([r], NOW)).toEqual({ cuts: [], restored: [] })
+    expect(dueNotifications([r], NOW)).toEqual({ fresh: [], cuts: [], restored: [] })
     expect(dueNotifications([{ ...r, notifiedAt: ago(20) }], NOW).restored).toHaveLength(1)
     expect(dueNotifications([{ ...r, notifiedAt: ago(20), restoredNotifiedAt: ago(1) }], NOW).restored).toHaveLength(0)
   })
@@ -94,6 +94,64 @@ describe('dueNotifications / durationText', () => {
 })
 
 describe('createFibreCutPush', () => {
+  // Every new alert, at once, to the zone's technicians and area heads (spec 2026-12-15-network-alerts-push-all).
+  const zoneTokens = [tok('ti'), tok('h')].sort()
+  const to = (push) => push.sent.map((m) => m.to).sort()
+  it('a new power alert in a zone → its technicians and area head at once, not admins; once', async () => {
+    await clear()
+    const i = await incident({ cause: 'power', kind: 'area_power', openedAt: ago(2), firstSeenAt: ago(2), customerUsernames: [`${S}-c1`] })
+    const push = okPush()
+    expect(await run(push)).toMatchObject({ fresh: 1, cuts: 0 })
+    expect(to(push)).toEqual(zoneTokens)
+    expect(push.sent[0]).toMatchObject({ title: 'Power outage · 34 customers down', data: { kind: 'network-alert', id: i.id } })
+    expect(push.sent[0].body).toContain(`Zone ${S}-zone`)
+    expect((await prisma.oltIncident.findUnique({ where: { id: i.id } })).techNotifiedAt).toEqual(NOW)
+    const again = okPush()
+    await run(again)
+    expect(again.sent).toHaveLength(0)
+  })
+
+  it('an alert first seen more than 30 min ago (open before this) is not news', async () => {
+    await clear()
+    await incident({ cause: 'power', openedAt: ago(120), firstSeenAt: ago(120), customerUsernames: [`${S}-c1`] })
+    const push = okPush()
+    await run(push)
+    expect(push.sent).toHaveLength(0)
+  })
+
+  it('a new fibre alert: technicians at once; at 10 min the cut push goes to admins only', async () => {
+    await clear()
+    const i = await incident({ openedAt: ago(2), firstSeenAt: ago(2), customerUsernames: [`${S}-c1`] })
+    const first = okPush()
+    await run(first)
+    expect(to(first)).toEqual(zoneTokens)
+    expect(first.sent[0].title).toBe('Fibre alert · 34 customers down')
+    const cut = okPush()
+    await createFibreCutPush({ push: cut, now: () => new Date(NOW.getTime() + 10 * 60_000), only: Object.values(IDS) }).run(SCOPE)
+    expect(to(cut)).toEqual([tok('a1'), tok('a2'), tok('b')].sort())
+    expect((await prisma.oltIncident.findUnique({ where: { id: i.id } })).notifiedAt).not.toBeNull()
+  })
+
+  it('an alert the technicians were told about clears → "Alert cleared" to them', async () => {
+    await clear()
+    const i = await incident({ cause: 'power', kind: 'area_power', openedAt: ago(2), firstSeenAt: ago(2), customerUsernames: [`${S}-c1`] })
+    await run(okPush())
+    await prisma.oltIncident.update({ where: { id: i.id }, data: { state: 'resolved', resolvedAt: NOW } })
+    const back = okPush()
+    expect(await run(back)).toMatchObject({ restored: 1 })
+    expect(to(back)).toEqual(zoneTokens)
+    expect(back.sent[0].title).toBe('Alert cleared')
+  })
+
+  it('a new alert with no zone has nobody to tell: marked, nothing sent', async () => {
+    await clear()
+    const i = await incident({ cause: 'unknown', openedAt: ago(2), firstSeenAt: ago(2) })
+    const push = okPush()
+    await run(push)
+    expect(push.sent).toHaveLength(0)
+    expect((await prisma.oltIncident.findUnique({ where: { id: i.id } })).techNotifiedAt).toEqual(NOW)
+  })
+
   it('a cut in a zone also reaches the active technicians and area heads of that zone, once per device', async () => {
     await clear()
     const i = await incident({ openedAt: ago(12), customerUsernames: [`${S}-c1`] })

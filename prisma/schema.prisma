@@ -2070,6 +2070,8 @@ model OltIncident {
   /// Fibre-cut push sent (fibre, open ≥ 10 min).
   notifiedAt         DateTime?
   restoredNotifiedAt DateTime?
+  /// "New alert" push sent to the zone's technicians / area heads (spec 2026-12-15-network-alerts-push-all).
+  techNotifiedAt     DateTime?
 
   @@index([state, cause])
   @@index([openedAt])
