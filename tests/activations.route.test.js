@@ -230,3 +230,73 @@ describe('area head: their technicians and themselves, in their zones (15 Dec 20
     expect(names(await get(IDS.admin, { zone: `${S} WALUJ` }))).toEqual(['ah-other', 'ah-sales', 'ah-self', 'ah-tech', 'w1'])
   })
 })
+
+// Admin: who did each activation and whose team it is (owner, 17 Dec 2026) — sales by "Sales person", technicians by
+// "Added by", matched to Names in Synnefo; the team is the team leader's (sales) or the area head's (technicians).
+describe('admin: done by and team (17 Dec 2026)', () => {
+  const L = [...String(Date.now() + 7)].map((d) => 'klmnopqrst'[Number(d)]).join('')
+  const ids = { tl: `${S}-tm-tl`, se: `${S}-tm-se`, tech: `${S}-tm-tech`, ah: `${S}-tm-ah` }
+  const NAME = { se: `Seller ${L}`, tl: `Leader ${L}`, tech: `Fixer ${L}` }
+  const since = new Date('2026-01-01T00:00:00Z')
+  beforeAll(async () => {
+    const { nameKey } = await import('../src/lib/synnefo-name.js')
+    const user = (id, role, managerId) =>
+      prisma.user.create({ data: { id, name: `${role} ${L}`, email: `${id}@t.local`, passwordHash: 'x', role, ...(managerId && { managerId }) } })
+    await user(ids.tl, 'TEAM_LEADER')
+    await user(ids.se, 'SALES_EXECUTIVE', ids.tl)
+    await user(ids.ah, 'AREA_HEAD')
+    await user(ids.tech, 'TECHNICIAN', ids.ah)
+    const claim = (userId, name) =>
+      prisma.synnefoNameClaim.create({ data: { userId, synnefoName: name, nameKey: nameKey(name), validFrom: since, setById: IDS.admin } })
+    await claim(ids.se, NAME.se)
+    await claim(ids.tl, NAME.tl)
+    await claim(ids.tech, NAME.tech)
+    const row = async (u, over) => {
+      await prisma.customer.create({
+        data: { username: `${S}-${u}`, name: `Cust ${u}`, mobile: '9800000000', networkZone: `${S} TEAMZONE`, planName: 'GZ 100', planActivatedAt: at(TODAY) },
+      })
+      await prisma.synnefoActivation.create({
+        data: { username: `${S}-${u}`, activatedAt: at(TODAY), syncedAt: new Date(), planName: '100MBPS_UL_3M_SO', ...over, salesPersonKey: nameKey(over.salesPerson) },
+      })
+    }
+    await row('tm-se', { salesPerson: NAME.se, addedBy: 'Office desk' })
+    await row('tm-tl', { salesPerson: NAME.tl })
+    await row('tm-tech', { addedBy: NAME.tech })
+    await row('tm-none', { salesPerson: 'Nobody known', addedBy: 'Office desk' })
+  })
+  afterAll(async () => {
+    await prisma.synnefoActivation.deleteMany({ where: { username: { startsWith: `${S}-tm-` } } })
+    await prisma.customer.deleteMany({ where: { username: { startsWith: `${S}-tm-` } } })
+    await prisma.synnefoNameClaim.deleteMany({ where: { userId: { in: Object.values(ids) } } })
+    await prisma.user.deleteMany({ where: { id: { in: [ids.se, ids.tech] } } })
+    await prisma.user.deleteMany({ where: { id: { in: [ids.tl, ids.ah] } } })
+  })
+  const zone = { zone: `${S} TEAMZONE` }
+  const byName = (r) => Object.fromEntries(r.body.data.rows.map((x) => [x.username.replace(`${S}-`, ''), x]))
+
+  it('each row says who did it and whose team it is', async () => {
+    const rows = byName(await get(IDS.admin, zone))
+    expect(rows['tm-se'].doneBy).toEqual({ id: ids.se, name: `SALES_EXECUTIVE ${L}`, role: 'SALES_EXECUTIVE' })
+    expect(rows['tm-se'].team).toEqual({ id: ids.tl, name: `TEAM_LEADER ${L}'s team` })
+    expect(rows['tm-tl'].team).toEqual({ id: ids.tl, name: `TEAM_LEADER ${L}'s team` })
+    expect(rows['tm-tech'].doneBy).toMatchObject({ id: ids.tech, role: 'TECHNICIAN' })
+    expect(rows['tm-tech'].team).toEqual({ id: ids.ah, name: `AREA_HEAD ${L}'s team` })
+    expect(rows['tm-none'].doneBy).toBeNull()
+    expect(rows['tm-none'].team).toBeNull()
+  })
+  it('a Team filter with counts, and "not linked"', async () => {
+    const r = await get(IDS.admin, zone)
+    expect(r.body.data.facets.teams).toEqual(
+      expect.arrayContaining([
+        { value: ids.tl, label: `TEAM_LEADER ${L}'s team`, count: 2 },
+        { value: ids.ah, label: `AREA_HEAD ${L}'s team`, count: 1 },
+      ]),
+    )
+    expect(r.body.data.facets.unlinked).toBeGreaterThanOrEqual(1)
+    expect(Object.keys(byName(await get(IDS.admin, { ...zone, team: ids.tl }))).sort()).toEqual(['tm-se', 'tm-tl'])
+    expect(Object.keys(byName(await get(IDS.admin, { ...zone, team: 'unlinked' })))).toEqual(['tm-none'])
+  })
+  it('a team id that is not a team leader / area head is just an empty filter, never an error', async () => {
+    expect((await get(IDS.admin, { ...zone, team: 'nope' })).body.data.rows).toEqual([])
+  })
+})
