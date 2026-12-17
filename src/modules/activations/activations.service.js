@@ -15,6 +15,9 @@ import { creditFor } from '../sales-dashboard/credit.js'
  * paged in memory.
  */
 const ROLES = new Set(['ADMIN', 'AREA_HEAD', 'TECHNICIAN'])
+/** The two sides of Names in Synnefo (same lists as sales-dashboard.service.js SALES_ROLES / TECH_ROLES). */
+const SALES_ROLES = new Set(['SALES_EXECUTIVE', 'TEAM_LEADER', 'SALES_MANAGER'])
+const TECH_ROLES = new Set(['TECHNICIAN', 'AREA_HEAD'])
 const DAY_MS = 86_400_000
 /**
  * Activated enquiries were deleted by the enquiry sync until it began keeping them (4 Dec 2026), so activations before
@@ -36,6 +39,18 @@ function facet(values) {
   const counts = new Map()
   for (const v of values) if (v) counts.set(v, (counts.get(v) ?? 0) + 1)
   return [...counts].map(([value, count]) => ({ value, count })).sort((a, b) => b.count - a.count || a.value.localeCompare(b.value))
+}
+
+/** Teams with their counts, biggest first; rows with no team are left out (the `unlinked` count covers nobody matched). */
+function teamFacet(rows) {
+  const counts = new Map()
+  for (const r of rows) {
+    if (!r.team) continue
+    const t = counts.get(r.team.id) ?? { value: r.team.id, label: r.team.name, count: 0 }
+    t.count++
+    counts.set(r.team.id, t)
+  }
+  return [...counts.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
 }
 
 export function createActivationsService({ customerScope, now = Date.now }) {
@@ -71,6 +86,71 @@ export function createActivationsService({ customerScope, now = Date.now }) {
     const { byUser } = creditFor(activations, claims, (a) => nameKey(a.addedBy))
     const usernames = [...new Set(ids.flatMap((id) => (byUser.get(id) ?? []).map((a) => a.username)))]
     return { username: { in: usernames } }
+  }
+
+  /**
+   * Who did each activation and whose team it is (owner, 17 Dec 2026): the customer's Synnefo activation (same username,
+   * nearest to its activation time) credited like the dashboards do — sales by "Sales person", technicians by "Added
+   * by", each matched only to its own side's Names in Synnefo. Sales first: a row a sales person sold counts as theirs
+   * even when a technician added it. The team is the team leader's / sales manager's (sales) or the area head's
+   * (technicians); a sales executive or technician with no such manager has no team. Nobody matched → null.
+   *
+   * @returns {Map<string, { doneBy: {id, name, role} | null, team: {id, name} | null }>} by customer id
+   */
+  async function whoDid(customers) {
+    const out = new Map()
+    const usernames = [...new Set(customers.map((c) => c.username).filter(Boolean))]
+    if (!usernames.length) return out
+    const [activations, claims] = await Promise.all([
+      prisma.synnefoActivation.findMany({
+        where: { username: { in: usernames } },
+        select: { username: true, activatedAt: true, salesPersonKey: true, addedBy: true },
+      }),
+      prisma.synnefoNameClaim.findMany({
+        select: { userId: true, nameKey: true, validFrom: true, validTo: true, user: { select: { role: true } } },
+      }),
+    ])
+    const holder = new Map()
+    const credit = (roles, keyOf) => {
+      const { byUser } = creditFor(activations, claims.filter((c) => roles.has(c.user.role)), keyOf)
+      for (const [userId, list] of byUser) for (const a of list) if (!holder.has(a)) holder.set(a, userId)
+    }
+    credit(SALES_ROLES, (a) => a.salesPersonKey)
+    credit(TECH_ROLES, (a) => nameKey(a.addedBy))
+
+    const byUsername = new Map()
+    for (const a of activations) {
+      if (!byUsername.has(a.username)) byUsername.set(a.username, [])
+      byUsername.get(a.username).push(a)
+    }
+    const pick = (c) => {
+      const t = c.planActivatedAt ? new Date(c.planActivatedAt).getTime() : 0
+      const list = byUsername.get(c.username) ?? []
+      return list.reduce((best, a) => (!best || Math.abs(a.activatedAt - t) < Math.abs(best.activatedAt - t) ? a : best), null)
+    }
+    const userOf = new Map(customers.map((c) => [c.id, holder.get(pick(c)) ?? null]))
+    const users = await prisma.user.findMany({
+      where: { id: { in: [...new Set([...userOf.values()].filter(Boolean))] } },
+      select: { id: true, name: true, role: true, manager: { select: { id: true, name: true, role: true } } },
+    })
+    const byId = new Map(users.map((u) => [u.id, u]))
+    const LEADS = new Set(['TEAM_LEADER', 'SALES_MANAGER', 'AREA_HEAD'])
+    const leaderOf = (u) => {
+      if (LEADS.has(u.role)) return u
+      if (u.role === 'SALES_EXECUTIVE' && u.manager && ['TEAM_LEADER', 'SALES_MANAGER'].includes(u.manager.role)) return u.manager
+      if (u.role === 'TECHNICIAN' && u.manager?.role === 'AREA_HEAD') return u.manager
+      return null
+    }
+    for (const c of customers) {
+      const u = byId.get(userOf.get(c.id))
+      if (!u) {
+        out.set(c.id, { doneBy: null, team: null })
+        continue
+      }
+      const lead = leaderOf(u)
+      out.set(c.id, { doneBy: { id: u.id, name: u.name, role: u.role }, team: lead ? { id: lead.id, name: `${lead.name}'s team` } : null })
+    }
+    return out
   }
 
   async function counts(scope) {
@@ -140,7 +220,7 @@ export function createActivationsService({ customerScope, now = Date.now }) {
      * @param {{ day?: string, month?: string, from?: string, to?: string, zone?: string, leadSource?: string, salesExecutive?: string,
      *   source?: 'enquiry'|'none', q?: string, page?: number, pageSize?: number }} query
      */
-    async list(actor, { day, month, from, to, zone, leadSource, salesExecutive, source, q, page = 1, pageSize = 30 }) {
+    async list(actor, { day, month, from, to, zone, leadSource, salesExecutive, team: teamFilter, source, q, page = 1, pageSize = 30 }) {
       let scope = await scopeWhere(actor)
       let period
       if (month) period = { from: monthStart(month), to: addDays(monthStart(nextMonth(month)), -1) }
@@ -170,11 +250,12 @@ export function createActivationsService({ customerScope, now = Date.now }) {
         }),
         counts(scope),
       ])
-      const enquiries = await enquiriesFor(customers)
+      const [enquiries, who] = await Promise.all([enquiriesFor(customers), whoDid(customers)])
       const all = customers.map((c) => {
         const e = enquiryOf(c, enquiries)
         return {
           ...c,
+          ...(who.get(c.id) ?? { doneBy: null, team: null }),
           enquiry: e
             ? {
                 externalNo: e.externalNo,
@@ -197,6 +278,9 @@ export function createActivationsService({ customerScope, now = Date.now }) {
         zones: facet(all.map((r) => r.networkZone)),
         leadSources: facet(all.map((r) => r.enquiry?.leadSource)),
         salesExecutives: facet(all.map((r) => r.enquiry?.salesExecutive)),
+        // The admin's Team filter (17 Dec 2026): team leaders' and area heads' teams; `unlinked` = nobody matched.
+        teams: teamFacet(all),
+        unlinked: all.filter((r) => !r.doneBy).length,
         // Unmatched before enquiries were kept can't say "no enquiry" — nobody could have matched them.
         source: {
           enquiry: all.filter((r) => r.enquiry).length,
@@ -212,6 +296,7 @@ export function createActivationsService({ customerScope, now = Date.now }) {
           (!zone || r.networkZone === zone) &&
           (!leadSource || r.enquiry?.leadSource === leadSource) &&
           (!salesExecutive || r.enquiry?.salesExecutive === salesExecutive) &&
+          (!teamFilter || (teamFilter === 'unlinked' ? !r.doneBy : r.team?.id === teamFilter)) &&
           (source !== 'enquiry' || r.enquiry) &&
           (source !== 'none' || (!r.enquiry && tracked(r))) &&
           (!text ||

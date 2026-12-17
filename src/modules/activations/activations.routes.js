@@ -43,6 +43,8 @@ activationRoutes.get(
         zone: text(120),
         leadSource: text(120),
         salesExecutive: text(120),
+        // A team leader's / area head's user id, or 'unlinked' (17 Dec 2026).
+        team: text(64),
         source: z.enum(['enquiry', 'none']).optional(),
         q: text(80),
         page: int(1, 10_000),
