@@ -46,7 +46,9 @@ describe('READ_ONLY gate', () => {
     const a = await request(app).get('/api/v1/buildings?limit=1').set(...as(ADMIN))
     const r = await request(app).get('/api/v1/buildings?limit=1').set(...ro())
     expect(r.status).toBe(200)
-    expect(r.body.meta?.total ?? r.body.data?.total).toBe(a.body.meta?.total ?? a.body.data?.total)
+    const total = (b) => b.body.data?.pagination?.total ?? b.body.meta?.pagination?.total
+    expect(typeof total(a)).toBe('number')
+    expect(total(r)).toBe(total(a))
   })
   it('network alerts list ok, flaps blocked', async () => {
     expect((await request(app).get('/api/v1/network-alerts').set(...ro())).status).toBe(200)
@@ -60,6 +62,13 @@ describe('READ_ONLY gate', () => {
   it('exports and reports are blocked', async () => {
     expect((await request(app).get('/api/v1/buildings/export').set(...ro())).status).toBe(403)
     expect((await request(app).get('/api/v1/power-jobs/report?month=2026-12').set(...ro())).status).toBe(403)
+  })
+  it('case and encoded variants of a blocked path stay blocked', async () => {
+    const up = await request(app).get('/api/v1/buildings/EXPORT').set(...ro())
+    expect(up.status).toBe(403)
+    expect(up.body.error.message).toBe('This login is view-only')
+    const enc = await request(app).get('/api/v1/buildings/%65xport').set(...ro())
+    expect(String(enc.headers['content-type'])).not.toMatch(/spreadsheet|excel|octet/i)
   })
   it('other areas are blocked', async () => {
     for (const p of ['users', 'customers', 'attendance/team'])

@@ -17,8 +17,11 @@ export const READ_ONLY_SELF = ['/auth/me', '/auth/renew', '/auth/logout']
 const under = (path, prefix) => path === prefix || path.startsWith(`${prefix}/`)
 
 export function readOnlyAccess(method, path) {
-  if (typeof path !== 'string' || !under(path, API)) return 'deny'
-  const rest = path.slice(API.length).replace(/\/+$/, '')
+  if (typeof path !== 'string') return 'deny'
+  // Express routers match case-insensitively, so compare lower-cased.
+  const lower = path.toLowerCase()
+  if (!under(lower, API)) return 'deny'
+  const rest = lower.slice(API.length).replace(/\/+$/, '')
   if (READ_ONLY_SELF.includes(rest)) return 'self'
   const m = String(method).toUpperCase()
   if (m !== 'GET' && m !== 'HEAD') return 'deny'
