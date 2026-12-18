@@ -9,7 +9,10 @@ import { sweepOldTracking } from '../src/modules/tracking/tracking.service.js'
 // Part 7 (spec docs/superpowers/specs/2026-11-30-technicians-07-tracking-design.md).
 const app = createApp()
 const S = `trk-${Date.now()}`
-const IDS = { admin: `${S}-admin`, head: `${S}-head`, head2: `${S}-head2`, tech: `${S}-tech`, tech2: `${S}-tech2`, se: `${S}-se` }
+const IDS = {
+  admin: `${S}-admin`, head: `${S}-head`, head2: `${S}-head2`, tech: `${S}-tech`, tech2: `${S}-tech2`, techLone: `${S}-techlone`,
+  sm: `${S}-sm`, sm2: `${S}-sm2`, tl: `${S}-tl`, tl2: `${S}-tl2`, se: `${S}-se`, se2: `${S}-se2`, seLone: `${S}-selone`,
+}
 const as = (id) => ['Authorization', `Bearer ${jwt.sign({ sub: id }, env.jwtSecret, { audience: 'staff', expiresIn: '1h' })}`]
 const ago = (min) => new Date(Date.now() - min * 60_000).toISOString()
 const istDay = (d) => new Date(new Date(d).getTime() + 5.5 * 3600_000).toISOString().slice(0, 10)
@@ -23,10 +26,18 @@ beforeAll(async () => {
   await user(IDS.head2, 'AREA_HEAD')
   await user(IDS.tech, 'TECHNICIAN', { managerId: IDS.head })
   await user(IDS.tech2, 'TECHNICIAN', { managerId: IDS.head2 })
-  await user(IDS.se, 'SALES_EXECUTIVE')
+  await user(IDS.techLone, 'TECHNICIAN')
+  await user(IDS.sm, 'SALES_MANAGER')
+  await user(IDS.sm2, 'SALES_MANAGER')
+  await user(IDS.tl, 'TEAM_LEADER', { managerId: IDS.sm })
+  await user(IDS.tl2, 'TEAM_LEADER', { managerId: IDS.sm2 })
+  await user(IDS.se, 'SALES_EXECUTIVE', { managerId: IDS.sm, teamLeaderId: IDS.tl })
+  await user(IDS.se2, 'SALES_EXECUTIVE', { managerId: IDS.sm2, teamLeaderId: IDS.tl2 })
+  await user(IDS.seLone, 'SALES_EXECUTIVE')
 })
 afterAll(async () => {
-  await prisma.user.deleteMany({ where: { id: { in: [IDS.tech, IDS.tech2] } } })
+  await prisma.user.deleteMany({ where: { id: { in: [IDS.tech, IDS.tech2, IDS.techLone, IDS.se, IDS.se2, IDS.seLone] } } })
+  await prisma.user.deleteMany({ where: { id: { in: [IDS.tl, IDS.tl2] } } })
   await prisma.user.deleteMany({ where: { id: { in: Object.values(IDS) } } })
   await prisma.$disconnect()
 })
@@ -40,9 +51,17 @@ const P = [
 ]
 
 describe('POST /tracking/points', () => {
-  it('technicians only', async () => {
-    expect((await post(IDS.se, { points: P })).status).toBe(403)
+  it('technicians and sales executives only', async () => {
     expect((await post(IDS.head, { points: P })).status).toBe(403)
+    expect((await post(IDS.tl, { points: P })).status).toBe(403)
+    expect((await post(IDS.sm, { points: P })).status).toBe(403)
+    expect((await post(IDS.admin, { points: P })).status).toBe(403)
+  })
+  it('a sales executive sends their location like a technician', async () => {
+    const r = await post(IDS.se, { points: P })
+    expect(r.status).toBe(201)
+    expect(r.body.data.saved).toBe(4)
+    expect((await prisma.trackingDay.findUnique({ where: { userId_day: { userId: IDS.se, day: istDay(P[0].at) } } })).pointCount).toBe(4)
   })
   it('skips points in the future or older than 3 days, keeps the rest (one bad item must not block the queue)', async () => {
     const good = { at: ago(200), latitude: 18.6, longitude: 73.9, accuracy: 10 }
@@ -92,10 +111,44 @@ describe('reading it back', () => {
     expect(r.body.data.rows[0].today.distanceMeters).toBeGreaterThan(1000)
     expect((await get(IDS.head2, '/team')).body.data.rows.map((x) => x.user.id)).toEqual([IDS.tech2])
   })
-  it('admin sees every technician; others are refused', async () => {
+  it('admin sees every technician and sales executive, never leaders; technicians and sales executives have no team', async () => {
     const ids = (await get(IDS.admin, '/team')).body.data.rows.map((x) => x.user.id)
-    expect(ids).toEqual(expect.arrayContaining([IDS.tech, IDS.tech2]))
+    expect(ids).toEqual(expect.arrayContaining([IDS.tech, IDS.tech2, IDS.techLone, IDS.se, IDS.se2, IDS.seLone]))
+    expect(ids).not.toContain(IDS.tl)
+    expect(ids).not.toContain(IDS.head)
+    expect(ids).not.toContain(IDS.sm)
     expect((await get(IDS.se, '/team')).status).toBe(403)
+    expect((await get(IDS.tech, '/team')).status).toBe(403)
+  })
+  it('team leader: their sales executives; sales manager: theirs', async () => {
+    const tl = await get(IDS.tl, '/team')
+    expect(tl.status).toBe(200)
+    expect(tl.body.data.rows.map((x) => x.user.id)).toEqual([IDS.se])
+    expect(tl.body.data.rows[0].last).toMatchObject({ latitude: 18.51 })
+    expect((await get(IDS.tl2, '/team')).body.data.rows.map((x) => x.user.id)).toEqual([IDS.se2])
+    expect((await get(IDS.sm, '/team')).body.data.rows.map((x) => x.user.id)).toEqual([IDS.se])
+    expect((await get(IDS.sm2, '/team')).body.data.rows.map((x) => x.user.id)).toEqual([IDS.se2])
+  })
+  it('each row carries the role and the team (area head or team leader), null when there is none', async () => {
+    const rows = (await get(IDS.admin, '/team')).body.data.rows
+    const row = (id) => rows.find((x) => x.user.id === id)
+    expect(row(IDS.tech).user).toEqual({ id: IDS.tech, name: IDS.tech, role: 'TECHNICIAN' })
+    expect(row(IDS.tech).team).toEqual({ id: IDS.head, name: IDS.head, kind: 'AREA_HEAD' })
+    expect(row(IDS.se).user).toEqual({ id: IDS.se, name: IDS.se, role: 'SALES_EXECUTIVE' })
+    expect(row(IDS.se).team).toEqual({ id: IDS.tl, name: IDS.tl, kind: 'TEAM_LEADER' })
+    expect(row(IDS.techLone).team).toBeNull()
+    expect(row(IDS.seLone).team).toBeNull()
+    const head = (await get(IDS.head, '/team')).body.data.rows
+    expect(head[0].team).toEqual({ id: IDS.head, name: IDS.head, kind: 'AREA_HEAD' })
+  })
+  it("a sales executive's day: their own, their team leader's and manager's, the admin's; never another team's", async () => {
+    const date = istDay(P[0].at)
+    const q = `/day?userId=${IDS.se}&date=${date}`
+    for (const who of [IDS.se, IDS.tl, IDS.sm, IDS.admin]) expect((await get(who, q)).status).toBe(200)
+    expect((await get(IDS.se, q)).body.data.places).toHaveLength(2)
+    for (const who of [IDS.tl2, IDS.sm2, IDS.se2, IDS.head, IDS.tech]) expect((await get(who, q)).status).toBe(404)
+    // A team leader cannot read a technician, an area head cannot read a sales executive.
+    expect((await get(IDS.tl, `/day?userId=${IDS.tech}&date=${date}`)).status).toBe(404)
   })
   it("one day: the technician's own, their area head's, never another team's", async () => {
     const date = istDay(P[0].at)

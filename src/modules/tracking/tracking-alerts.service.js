@@ -2,22 +2,27 @@ import { prisma } from '../../lib/prisma.js'
 import { istDay } from '../../lib/attendance.js'
 import { getPush } from '../../lib/push/index.js'
 import { alertPlan, alertText, silenceOf } from '../../lib/tracking-alerts.js'
+import { TRACKED_ROLES } from './tracking.service.js'
 
 /**
- * GPS-off / silent-technician notifications (owner, 30 Nov 2026). Every 5 minutes: each technician
- * with an open day and no location for 30 minutes is "silent"; the technician is told (every 30 min,
- * at most 3 times) and their area head once. TrackingAlert remembers what was sent per silence.
+ * GPS-off / silent-person notifications (owner, 30 Nov 2026; sales executives 18 Dec). Every 5 minutes:
+ * each technician or sales executive with an open day and no location for 30 minutes is "silent"; they
+ * are told (every 30 min, at most 3 times) and their leader once — a technician's area head, a sales
+ * executive's team leader. TrackingAlert remembers what was sent per silence.
  */
 export const CHANNEL = 'alerts'
 const IST_MS = (5 * 60 + 30) * 60_000
 
-/** Technicians whose day is open today with their latest point — shared with the Today page. */
-export async function openTechnicianDays(now, where = {}) {
+/**
+ * Tracked people (technicians, sales executives) whose day is open today, with their latest point.
+ * `roles` narrows it: the web Today page asks for technicians only.
+ */
+export async function openTrackedDays(now, where = {}, roles = TRACKED_ROLES) {
   const today = istDay(now)
   const dayStart = new Date(Date.parse(`${today}T00:00:00Z`) - IST_MS)
   const days = await prisma.attendanceDay.findMany({
-    where: { date: new Date(today), startedAt: { not: null }, endedAt: null, user: { role: 'TECHNICIAN', isActive: true, ...where } },
-    select: { startedAt: true, endedAt: true, user: { select: { id: true, name: true, managerId: true } } },
+    where: { date: new Date(today), startedAt: { not: null }, endedAt: null, user: { role: { in: roles }, isActive: true, ...where } },
+    select: { startedAt: true, endedAt: true, user: { select: { id: true, name: true, role: true, managerId: true, teamLeaderId: true } } },
   })
   const ids = days.map((d) => d.user.id)
   const lasts = ids.length
@@ -26,6 +31,12 @@ export async function openTechnicianDays(now, where = {}) {
   const lastOf = new Map(lasts.map((l) => [l.userId, l.at]))
   return days.map((d) => ({ day: { startedAt: d.startedAt, endedAt: d.endedAt }, user: d.user, lastAt: lastOf.get(d.user.id) ?? null }))
 }
+
+/** Technicians only — the web Today page (admins, area heads) is about technician field work. */
+export const openTechnicianDays = (now, where = {}) => openTrackedDays(now, where, ['TECHNICIAN'])
+
+/** Who is told once about a silent person: a technician's area head, a sales executive's team leader. */
+const leaderOf = (user) => (user.role === 'SALES_EXECUTIVE' ? user.teamLeaderId : user.managerId)
 
 /** Silent technicians in a scope ({} = all; { managerId } = one area head's). For the Today page. */
 export async function silentTechnicians(now, where = {}) {
@@ -57,7 +68,7 @@ export function createTrackingAlerts({ push = getPush(), now = () => new Date() 
     /** `only`: limit to these user ids (tests). */
     async run({ only } = {}) {
       const t = now()
-      const rows = await openTechnicianDays(t, only ? { id: { in: only } } : {})
+      const rows = await openTrackedDays(t, only ? { id: { in: only } } : {})
       let alerted = 0
       for (const r of rows) {
         const s = silenceOf({ day: r.day, lastAt: r.lastAt, now: t })
@@ -72,7 +83,8 @@ export function createTrackingAlerts({ push = getPush(), now = () => new Date() 
         let headTold = false
         try {
           if (plan.technician) techTold = await sendTo([r.user.id], { ...text.technician, data })
-          if (plan.areaHead) headTold = r.user.managerId ? await sendTo([r.user.managerId], { ...text.areaHead, data }) : true
+          // The `areaHead` part goes to the person's leader: area head, or a sales executive's team leader.
+          if (plan.areaHead) headTold = leaderOf(r.user) ? await sendTo([leaderOf(r.user)], { ...text.areaHead, data }) : true
         } catch (err) {
           // The push service is down: try again on the next run (nothing is recorded as sent).
           console.error('Tracking alert push failed:', err?.message)
