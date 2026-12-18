@@ -2,7 +2,7 @@ import { ApiError } from '../../lib/api-error.js'
 import { prisma } from '../../lib/prisma.js'
 import { istDay } from '../../lib/visit-plan.js'
 import { nameKey, suggestNames } from '../../lib/synnefo-name.js'
-import { creditFor, dayCounts, monthBounds } from './credit.js'
+import { creditFor, dayCounts, monthBounds, salesCredit } from './credit.js'
 import { salesScopeIds } from '../../lib/sales-people.js'
 import { customerRepository } from '../customers/customer.repository.js'
 import { customerScope } from '../customers/customer.controller.js'
@@ -47,16 +47,19 @@ export const SALES_SIDE = {
   roles: SALES_ROLES,
   who: 'Sales user',
   viewerError: 'The sales dashboard is for the sales team and admins',
-  keyOf: (a) => a.salesPersonKey,
-  /** Names offered in the Synnefo-name picker: [{ name, key }], newest first. */
+  /** Credit: Sales person, or Added by when blank unless a technician holds that name (otherClaims = technicians'). */
+  credit: (activations, claims, otherClaims) => salesCredit(activations, claims, otherClaims),
+  /** Names offered in the Synnefo-name picker: [{ name, key }], newest first — Sales person, or Added by when it is blank. */
   nameRows: async (since) =>
     (
       await prisma.synnefoActivation.findMany({
-        where: { activatedAt: { gte: since }, salesPersonKey: { not: null } },
-        select: { salesPerson: true, salesPersonKey: true },
+        where: { activatedAt: { gte: since }, OR: [{ salesPersonKey: { not: null } }, { addedBy: { not: null } }] },
+        select: { salesPerson: true, salesPersonKey: true, addedBy: true },
         orderBy: { activatedAt: 'desc' },
       })
-    ).map((r) => ({ name: r.salesPerson, key: r.salesPersonKey })),
+    )
+      .map((r) => (r.salesPersonKey ? { name: r.salesPerson, key: r.salesPersonKey } : { name: r.addedBy.trim().replace(/\s+/g, ' '), key: nameKey(r.addedBy) }))
+      .filter((r) => r.key),
   scopeIds: salesScopeIds,
   soloRole: 'SALES_EXECUTIVE',
   teamViewers: ['ADMIN', 'SALES_MANAGER', 'TEAM_LEADER'],
@@ -92,7 +95,7 @@ export const TECH_SIDE = {
   roles: TECH_ROLES,
   who: 'Technician',
   viewerError: 'Technician activations are for technicians, area heads and admins',
-  keyOf: (a) => nameKey(a.addedBy),
+  credit: (activations, claims) => creditFor(activations, claims, (a) => nameKey(a.addedBy)),
   nameRows: async (since) =>
     (
       await prisma.synnefoActivation.findMany({
@@ -162,14 +165,15 @@ export function createActivationDashboard(side, { now = () => new Date(), custom
   async function monthData(month) {
     const [activations, claims, targets] = await Promise.all([
       prisma.synnefoActivation.findMany({ where: { activatedAt: monthBounds(month) }, orderBy: { activatedAt: 'desc' } }),
-      // Only this side's people: a technician's name never credits a "Sales person" row, nor the other way round.
+      // Credit goes only to this side's people; the other side's claims say which Added-by rows are a technician's.
       prisma.synnefoNameClaim.findMany({
-        where: onSide,
-        select: { userId: true, nameKey: true, validFrom: true, validTo: true },
+        select: { userId: true, nameKey: true, validFrom: true, validTo: true, user: { select: { role: true } } },
       }),
       prisma.salesTarget.findMany({ where: { month }, select: { userId: true, activations: true, revenue: true } }),
     ])
-    const { byUser, unassigned } = creditFor(activations, claims, side.keyOf)
+    const mine = claims.filter((c) => side.roles.has(c.user.role))
+    const others = claims.filter((c) => !side.roles.has(c.user.role) && (SALES_ROLES.has(c.user.role) || TECH_ROLES.has(c.user.role)))
+    const { byUser, unassigned } = side.credit(activations, mine, others)
     return {
       byUser,
       unassigned,

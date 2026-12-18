@@ -209,3 +209,32 @@ describe('revenue target and summary', () => {
     await expect(service.summary(actor(u.surveyor), { month: '2026-12' })).rejects.toMatchObject({ status: 403 })
   })
 })
+
+// A team leader who types themselves into "Added by" with "Sales person" blank is credited, and the picker offers that
+// name (owner, 18 Dec 2026: Deepak Salve's activations matched nobody).
+describe('sales person blank → Added by', () => {
+  beforeAll(async () => {
+    await prisma.synnefoActivation.create({
+      data: { username: 'TST-SA-V9', activatedAt: new Date('2026-12-08T05:00:00Z'), salesPerson: null, salesPersonKey: null, addedBy: 'SVCLEADER  ADDS',
+        planPrice: '1000.00', planName: 'P100', zone: 'Z', operatorName: 'OP', customerName: 'Cust 9', syncedAt: NOW },
+    })
+  })
+  it('the picker lists the Added by name of a row with no sales person', async () => {
+    const names = await service.synnefoNames(actor(u.admin), { userId: u.tl2.id })
+    expect(names.all.map((n) => n.name)).toContain('SVCLEADER ADDS')
+  })
+  it('giving that name credits the team leader', async () => {
+    await service.setSynnefoName(actor(u.admin), { userId: u.tl2.id, synnefoName: 'Svcleader Adds' })
+    const d = await service.dashboard(actor(u.admin), { month: '2026-12', userId: u.tl2.id })
+    expect(d.achieved).toBe(1)
+  })
+  it("a row the team leader added counts for them even when an executive is the Sales person", async () => {
+    const before = (await service.dashboard(actor(u.admin), { month: '2026-12', userId: u.se1.id })).achieved
+    await prisma.synnefoActivation.create({
+      data: { username: 'TST-SA-V10', activatedAt: new Date('2026-12-08T06:00:00Z'), salesPerson: 'Svcravi Patil', salesPersonKey: 'svcravi patil',
+        addedBy: 'Svcleader Adds', planPrice: '1000.00', planName: 'P100', zone: 'Z', operatorName: 'OP', customerName: 'Cust 10', syncedAt: NOW },
+    })
+    expect((await service.dashboard(actor(u.admin), { month: '2026-12', userId: u.tl2.id })).achieved).toBe(2)
+    expect((await service.dashboard(actor(u.admin), { month: '2026-12', userId: u.se1.id })).achieved).toBe(before)
+  })
+})

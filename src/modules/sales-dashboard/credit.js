@@ -1,11 +1,37 @@
 import { addDays, istDay } from '../../lib/visit-plan.js'
+import { nameKey } from '../../lib/synnefo-name.js'
+
+/**
+ * The name that credits an activation to a sales user: Synnefo's "Sales person", or — when that is blank — its "Added by"
+ * (owner, 18 Dec 2026: team leaders who enter their own sales type themselves there and leave Sales person blank).
+ */
+export const salesKeyOf = (a) => a.salesPersonKey ?? nameKey(a.addedBy)
+
+/**
+ * Sales credit (owner, 18 Dec 2026), in this order:
+ *  1. "User Added By" is a TEAM_LEADER's Name in Synnefo → the team leader's, whoever the Sales person is (team leaders
+ *     enter their own activations and type themselves there);
+ *  2. else "Sales person";
+ *  3. else (Sales person blank) the "User Added By" name.
+ * A row whose Added-by name a technician holds never goes by Added by: most rows with no Sales person are technicians'
+ * own, and a technician may share a sales person's name (review I1), so nothing counts on both sides.
+ * `salesClaims` carry `user.role`.
+ */
+export function salesCredit(activations, salesClaims, techClaims) {
+  const addedKey = (a) => nameKey(a.addedBy)
+  const techHeld = new Set([...creditFor(activations, techClaims, addedKey).byUser.values()].flat())
+  const added = (a) => (techHeld.has(a) ? null : addedKey(a))
+  const leaders = salesClaims.filter((c) => c.user?.role === 'TEAM_LEADER')
+  const leaderHeld = new Set([...creditFor(activations, leaders, added).byUser.values()].flat())
+  return creditFor(activations, salesClaims, (a) => (leaderHeld.has(a) ? added(a) : (a.salesPersonKey ?? added(a))))
+}
 
 /**
  * Who gets credit for an activation (spec docs/superpowers/specs/2026-12-09-sales-activation-dashboard-design.md §5):
  * the user whose Synnefo-name claim has the activation's key — `keyOf`: salesPersonKey for sales, the "Added by" name
  * for technicians (spec 2026-12-15-technician-activations) — and whose window [validFrom, validTo) holds its activatedAt. Blank or unclaimed → nobody (the admin's Unassigned list).
  */
-export function creditFor(activations, claims, keyOf = (a) => a.salesPersonKey) {
+export function creditFor(activations, claims, keyOf = salesKeyOf) {
   const byKey = new Map()
   for (const c of claims) {
     if (!byKey.has(c.nameKey)) byKey.set(c.nameKey, [])

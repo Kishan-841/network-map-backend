@@ -2,7 +2,7 @@ import { ApiError } from '../../lib/api-error.js'
 import { prisma } from '../../lib/prisma.js'
 import { addDays, istDay } from '../../lib/visit-plan.js'
 import { nameKey } from '../../lib/synnefo-name.js'
-import { creditFor } from '../sales-dashboard/credit.js'
+import { creditFor, salesCredit } from '../sales-dashboard/credit.js'
 
 /**
  * Activations (owner, 4 Dec 2026): customers by the day Synnefo activated them (`planActivatedAt`, IST days), each
@@ -123,12 +123,13 @@ export function createActivationsService({ customerScope, now = Date.now }) {
       }),
     ])
     const holder = new Map()
-    const credit = (roles, keyOf) => {
-      const { byUser } = creditFor(activations, claims.filter((c) => roles.has(c.user.role)), keyOf)
+    const sales = claims.filter((c) => SALES_ROLES.has(c.user.role))
+    const tech = claims.filter((c) => TECH_ROLES.has(c.user.role))
+    const take = ({ byUser }) => {
       for (const [userId, list] of byUser) for (const a of list) if (!holder.has(a)) holder.set(a, userId)
     }
-    credit(SALES_ROLES, (a) => a.salesPersonKey)
-    credit(TECH_ROLES, (a) => nameKey(a.addedBy))
+    take(salesCredit(activations, sales, tech))
+    take(creditFor(activations, tech, (a) => nameKey(a.addedBy)))
 
     const byUsername = new Map()
     for (const a of activations) {

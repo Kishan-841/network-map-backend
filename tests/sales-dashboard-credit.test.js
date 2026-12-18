@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { creditFor, dayCounts, monthBounds } from '../src/modules/sales-dashboard/credit.js'
+import { creditFor, dayCounts, monthBounds, salesCredit, salesKeyOf } from '../src/modules/sales-dashboard/credit.js'
 
 // Who gets credit for an activation (spec 2026-12-09-sales-activation-dashboard §5, §6.1).
 const act = (id, iso, salesPersonKey) => ({ id, activatedAt: new Date(iso), salesPersonKey })
@@ -55,5 +55,43 @@ describe('monthBounds', () => {
     const b = monthBounds('2026-12')
     expect(b.gte.toISOString()).toBe('2026-11-30T18:30:00.000Z')
     expect(b.lt.toISOString()).toBe('2026-12-31T18:30:00.000Z')
+  })
+})
+
+// Team leaders type themselves into "Added by" and leave "Sales person" blank (owner, 18 Dec 2026).
+describe('salesKeyOf', () => {
+  it('Sales person when filled; else the Added by name', () => {
+    expect(salesKeyOf({ salesPersonKey: 'vansh pradeep pagore', addedBy: 'DEEPAK SALVE' })).toBe('vansh pradeep pagore')
+    expect(salesKeyOf({ salesPersonKey: null, addedBy: '  DEEPAK   SALVE ' })).toBe('deepak salve')
+    expect(salesKeyOf({ salesPersonKey: null, addedBy: null })).toBeNull()
+  })
+  it('is what sales credit uses by default', () => {
+    const { byUser } = creditFor([{ id: 'a', activatedAt: new Date('2026-12-04T06:00:00Z'), salesPersonKey: null, addedBy: 'Deepak Salve' }], [
+      claim('deepak', 'deepak salve', '1970-01-01T00:00:00Z'),
+    ])
+    expect(byUser.get('deepak')).toHaveLength(1)
+  })
+})
+
+// A team leader's activations are the rows whose "User Added By" is their Name in Synnefo, whoever the Sales person is
+// (owner, 18 Dec 2026).
+describe('salesCredit', () => {
+  const role = (r, c) => ({ ...c, user: { role: r } })
+  const at = new Date('2026-12-04T06:00:00Z')
+  const row = (id, salesPersonKey, addedBy) => ({ id, activatedAt: at, salesPersonKey, addedBy })
+  const since = '1970-01-01T00:00:00Z'
+  const sales = [role('SALES_EXECUTIVE', claim('vansh', 'vansh pagore', since)), role('TEAM_LEADER', claim('deepak', 'deepak salve', since))]
+  it("User Added By = a team leader's name → the team leader's, even with an executive as Sales person", () => {
+    const { byUser } = salesCredit([row('a', 'vansh pagore', 'DEEPAK SALVE'), row('b', 'vansh pagore', 'Office Desk')], sales, [])
+    expect(byUser.get('deepak').map((a) => a.id)).toEqual(['a'])
+    expect(byUser.get('vansh').map((a) => a.id)).toEqual(['b'])
+  })
+  it("a technician holding that Added-by name keeps the row", () => {
+    const tech = [role('TECHNICIAN', claim('t', 'deepak salve', since))]
+    expect(salesCredit([row('a', 'vansh pagore', 'DEEPAK SALVE')], sales, tech).byUser.get('vansh')).toHaveLength(1)
+  })
+  it("before the team leader's name was given, Sales person decides", () => {
+    const later = [sales[0], role('TEAM_LEADER', claim('deepak', 'deepak salve', '2026-12-10T00:00:00Z'))]
+    expect(salesCredit([row('a', 'vansh pagore', 'DEEPAK SALVE')], later, []).byUser.get('vansh')).toHaveLength(1)
   })
 })
