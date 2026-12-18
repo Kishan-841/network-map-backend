@@ -8,13 +8,22 @@ import { nameKey } from '../../lib/synnefo-name.js'
 export const salesKeyOf = (a) => a.salesPersonKey ?? nameKey(a.addedBy)
 
 /**
- * Sales credit with the Added-by fallback, except where a technician holds that Added-by name: most rows with no Sales
- * person are technicians' own, and a technician may share a sales person's name (review I1) — the row stays theirs and
- * never counts on both sides.
+ * Sales credit (owner, 18 Dec 2026), in this order:
+ *  1. "User Added By" is a TEAM_LEADER's Name in Synnefo → the team leader's, whoever the Sales person is (team leaders
+ *     enter their own activations and type themselves there);
+ *  2. else "Sales person";
+ *  3. else (Sales person blank) the "User Added By" name.
+ * A row whose Added-by name a technician holds never goes by Added by: most rows with no Sales person are technicians'
+ * own, and a technician may share a sales person's name (review I1), so nothing counts on both sides.
+ * `salesClaims` carry `user.role`.
  */
 export function salesCredit(activations, salesClaims, techClaims) {
-  const techHeld = new Set([...creditFor(activations, techClaims, (a) => nameKey(a.addedBy)).byUser.values()].flat())
-  return creditFor(activations, salesClaims, (a) => a.salesPersonKey ?? (techHeld.has(a) ? null : nameKey(a.addedBy)))
+  const addedKey = (a) => nameKey(a.addedBy)
+  const techHeld = new Set([...creditFor(activations, techClaims, addedKey).byUser.values()].flat())
+  const added = (a) => (techHeld.has(a) ? null : addedKey(a))
+  const leaders = salesClaims.filter((c) => c.user?.role === 'TEAM_LEADER')
+  const leaderHeld = new Set([...creditFor(activations, leaders, added).byUser.values()].flat())
+  return creditFor(activations, salesClaims, (a) => (leaderHeld.has(a) ? added(a) : (a.salesPersonKey ?? added(a))))
 }
 
 /**

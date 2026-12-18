@@ -228,4 +228,13 @@ describe('sales person blank → Added by', () => {
     const d = await service.dashboard(actor(u.admin), { month: '2026-12', userId: u.tl2.id })
     expect(d.achieved).toBe(1)
   })
+  it("a row the team leader added counts for them even when an executive is the Sales person", async () => {
+    const before = (await service.dashboard(actor(u.admin), { month: '2026-12', userId: u.se1.id })).achieved
+    await prisma.synnefoActivation.create({
+      data: { username: 'TST-SA-V10', activatedAt: new Date('2026-12-08T06:00:00Z'), salesPerson: 'Svcravi Patil', salesPersonKey: 'svcravi patil',
+        addedBy: 'Svcleader Adds', planPrice: '1000.00', planName: 'P100', zone: 'Z', operatorName: 'OP', customerName: 'Cust 10', syncedAt: NOW },
+    })
+    expect((await service.dashboard(actor(u.admin), { month: '2026-12', userId: u.tl2.id })).achieved).toBe(2)
+    expect((await service.dashboard(actor(u.admin), { month: '2026-12', userId: u.se1.id })).achieved).toBe(before)
+  })
 })
