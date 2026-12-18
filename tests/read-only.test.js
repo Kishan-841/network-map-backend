@@ -15,6 +15,8 @@ describe('readOnlyAccess', () => {
   cases('deny', [['GET', `${P}/buildings/EXPORT`], ['GET', `${P}/power-jobs/Report`], ['GET', `${P}/network-alerts/FLAPS`], ['GET', `${P}/buildings/Export/`]])
   cases('admin', [['GET', `${P}/BUILDINGS`]])
   cases('self', [['GET', '/API/V1/auth/ME']])
+  cases('deny', [['PATCH', `${P}/auth/me`], ['DELETE', `${P}/auth/me`], ['GET', `${P}/auth/renew`], ['DELETE', `${P}/auth/logout`]])
+  cases('self', [['HEAD', `${P}/auth/me`]])
   it('tolerates a trailing slash', () => expect(readOnlyAccess('GET', `${P}/buildings/`)).toBe('admin'))
   it('is case-insensitive on the method', () => expect(readOnlyAccess('get', `${P}/buildings`)).toBe('admin'))
 })

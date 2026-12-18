@@ -16,8 +16,15 @@ const VIEWER = `${S}-ro`
 beforeAll(async () => {
   await prisma.user.create({ data: { id: VIEWER, name: VIEWER, email: `${VIEWER}@t.local`, passwordHash: 'x', role: 'READ_ONLY' } })
   await prisma.user.create({ data: { id: ADMIN, name: ADMIN, email: `${ADMIN}@t.local`, passwordHash: 'x', role: 'ADMIN' } })
+  // Own buildings, so the total below can't race other test files adding buildings in parallel.
+  for (const n of [1, 2]) {
+    await prisma.building.create({
+      data: { id: `${S}-b${n}`, buildingName: `${S}-B${n}`, formattedAddress: `${n} RO rd`, latitude: 18.5, longitude: 73.8, createdById: ADMIN, source: 'COVERAGE' },
+    })
+  }
 })
 afterAll(async () => {
+  await prisma.building.deleteMany({ where: { id: { in: [`${S}-b1`, `${S}-b2`] } } })
   await prisma.user.deleteMany({ where: { id: { in: [ADMIN, VIEWER, createdId].filter(Boolean) } } })
   await prisma.$disconnect()
 })
@@ -43,12 +50,12 @@ describe('READ_ONLY gate', () => {
     expect(res.body.data.role).toBe('READ_ONLY')
   })
   it('buildings total equals the admin\'s for the same query', async () => {
-    const a = await request(app).get('/api/v1/buildings?limit=1').set(...as(ADMIN))
-    const r = await request(app).get('/api/v1/buildings?limit=1').set(...ro())
+    const a = await request(app).get(`/api/v1/buildings?limit=1&search=${S}`).set(...as(ADMIN))
+    const r = await request(app).get(`/api/v1/buildings?limit=1&search=${S}`).set(...ro())
     expect(r.status).toBe(200)
     const total = (b) => b.body.data?.pagination?.total ?? b.body.meta?.pagination?.total
-    expect(typeof total(a)).toBe('number')
-    expect(total(r)).toBe(total(a))
+    expect(total(a)).toBe(2)
+    expect(total(r)).toBe(2)
   })
   it('network alerts list ok, flaps blocked', async () => {
     expect((await request(app).get('/api/v1/network-alerts').set(...ro())).status).toBe(200)

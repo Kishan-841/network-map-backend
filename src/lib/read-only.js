@@ -10,8 +10,9 @@ export const READ_ONLY_PREFIXES = [
 ]
 // Inside an allowed area but still off limits (exports, reports, admin-only views).
 export const READ_ONLY_BLOCKED = ['/buildings/export', '/power-jobs/report', '/network-alerts/flaps']
-// The login's own session routes — any method, the user stays READ_ONLY.
-export const READ_ONLY_SELF = ['/auth/me', '/auth/renew', '/auth/logout']
+// The login's own session routes, each on its own method only (a future PATCH /auth/me must not
+// slip through) — the user stays READ_ONLY there.
+export const READ_ONLY_SELF = { '/auth/me': ['GET', 'HEAD'], '/auth/renew': ['POST'], '/auth/logout': ['POST'] }
 
 // Segment-wise prefix: '/buildings' matches '/buildings' and '/buildings/x', never '/buildingsX'.
 const under = (path, prefix) => path === prefix || path.startsWith(`${prefix}/`)
@@ -22,8 +23,8 @@ export function readOnlyAccess(method, path) {
   const lower = path.toLowerCase()
   if (!under(lower, API)) return 'deny'
   const rest = lower.slice(API.length).replace(/\/+$/, '')
-  if (READ_ONLY_SELF.includes(rest)) return 'self'
   const m = String(method).toUpperCase()
+  if (Object.hasOwn(READ_ONLY_SELF, rest)) return READ_ONLY_SELF[rest].includes(m) ? 'self' : 'deny'
   if (m !== 'GET' && m !== 'HEAD') return 'deny'
   if (READ_ONLY_BLOCKED.some((p) => under(rest, p))) return 'deny'
   return READ_ONLY_PREFIXES.some((p) => under(rest, p)) ? 'admin' : 'deny'
