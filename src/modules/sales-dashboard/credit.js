@@ -1,11 +1,28 @@
 import { addDays, istDay } from '../../lib/visit-plan.js'
+import { nameKey } from '../../lib/synnefo-name.js'
+
+/**
+ * The name that credits an activation to a sales user: Synnefo's "Sales person", or — when that is blank — its "Added by"
+ * (owner, 18 Dec 2026: team leaders who enter their own sales type themselves there and leave Sales person blank).
+ */
+export const salesKeyOf = (a) => a.salesPersonKey ?? nameKey(a.addedBy)
+
+/**
+ * Sales credit with the Added-by fallback, except where a technician holds that Added-by name: most rows with no Sales
+ * person are technicians' own, and a technician may share a sales person's name (review I1) — the row stays theirs and
+ * never counts on both sides.
+ */
+export function salesCredit(activations, salesClaims, techClaims) {
+  const techHeld = new Set([...creditFor(activations, techClaims, (a) => nameKey(a.addedBy)).byUser.values()].flat())
+  return creditFor(activations, salesClaims, (a) => a.salesPersonKey ?? (techHeld.has(a) ? null : nameKey(a.addedBy)))
+}
 
 /**
  * Who gets credit for an activation (spec docs/superpowers/specs/2026-12-09-sales-activation-dashboard-design.md §5):
  * the user whose Synnefo-name claim has the activation's key — `keyOf`: salesPersonKey for sales, the "Added by" name
  * for technicians (spec 2026-12-15-technician-activations) — and whose window [validFrom, validTo) holds its activatedAt. Blank or unclaimed → nobody (the admin's Unassigned list).
  */
-export function creditFor(activations, claims, keyOf = (a) => a.salesPersonKey) {
+export function creditFor(activations, claims, keyOf = salesKeyOf) {
   const byKey = new Map()
   for (const c of claims) {
     if (!byKey.has(c.nameKey)) byKey.set(c.nameKey, [])

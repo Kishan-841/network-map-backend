@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { creditFor, dayCounts, monthBounds } from '../src/modules/sales-dashboard/credit.js'
+import { creditFor, dayCounts, monthBounds, salesKeyOf } from '../src/modules/sales-dashboard/credit.js'
 
 // Who gets credit for an activation (spec 2026-12-09-sales-activation-dashboard §5, §6.1).
 const act = (id, iso, salesPersonKey) => ({ id, activatedAt: new Date(iso), salesPersonKey })
@@ -55,5 +55,20 @@ describe('monthBounds', () => {
     const b = monthBounds('2026-12')
     expect(b.gte.toISOString()).toBe('2026-11-30T18:30:00.000Z')
     expect(b.lt.toISOString()).toBe('2026-12-31T18:30:00.000Z')
+  })
+})
+
+// Team leaders type themselves into "Added by" and leave "Sales person" blank (owner, 18 Dec 2026).
+describe('salesKeyOf', () => {
+  it('Sales person when filled; else the Added by name', () => {
+    expect(salesKeyOf({ salesPersonKey: 'vansh pradeep pagore', addedBy: 'DEEPAK SALVE' })).toBe('vansh pradeep pagore')
+    expect(salesKeyOf({ salesPersonKey: null, addedBy: '  DEEPAK   SALVE ' })).toBe('deepak salve')
+    expect(salesKeyOf({ salesPersonKey: null, addedBy: null })).toBeNull()
+  })
+  it('is what sales credit uses by default', () => {
+    const { byUser } = creditFor([{ id: 'a', activatedAt: new Date('2026-12-04T06:00:00Z'), salesPersonKey: null, addedBy: 'Deepak Salve' }], [
+      claim('deepak', 'deepak salve', '1970-01-01T00:00:00Z'),
+    ])
+    expect(byUser.get('deepak')).toHaveLength(1)
   })
 })
