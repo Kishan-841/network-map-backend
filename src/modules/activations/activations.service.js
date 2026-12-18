@@ -53,6 +53,18 @@ function teamFacet(rows) {
   return [...counts.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
 }
 
+/** People with their own activation counts, most first. */
+function peopleFacet(rows) {
+  const counts = new Map()
+  for (const r of rows) {
+    if (!r.doneBy) continue
+    const p = counts.get(r.doneBy.id) ?? { value: r.doneBy.id, label: r.doneBy.name, role: r.doneBy.role, count: 0 }
+    p.count++
+    counts.set(r.doneBy.id, p)
+  }
+  return [...counts.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+}
+
 export function createActivationsService({ customerScope, now = Date.now }) {
   async function scopeWhere(actor) {
     if (!ROLES.has(actor?.role)) throw ApiError.forbidden('Activations are for technicians, area heads and admins')
@@ -131,12 +143,21 @@ export function createActivationsService({ customerScope, now = Date.now }) {
     const userOf = new Map(customers.map((c) => [c.id, holder.get(pick(c)) ?? null]))
     const users = await prisma.user.findMany({
       where: { id: { in: [...new Set([...userOf.values()].filter(Boolean))] } },
-      select: { id: true, name: true, role: true, manager: { select: { id: true, name: true, role: true } } },
+      select: {
+        id: true,
+        name: true,
+        role: true,
+        manager: { select: { id: true, name: true, role: true } },
+        teamLeader: { select: { id: true, name: true, role: true } },
+      },
     })
     const byId = new Map(users.map((u) => [u.id, u]))
     const LEADS = new Set(['TEAM_LEADER', 'SALES_MANAGER', 'AREA_HEAD'])
     const leaderOf = (u) => {
       if (LEADS.has(u.role)) return u
+      // An executive's team leader is teamLeaderId; managerId is the sales manager everyone in sales reports to, so it is
+      // the team only for an executive the manager holds directly (18 Dec 2026).
+      if (u.role === 'SALES_EXECUTIVE' && u.teamLeader?.role === 'TEAM_LEADER') return u.teamLeader
       if (u.role === 'SALES_EXECUTIVE' && u.manager && ['TEAM_LEADER', 'SALES_MANAGER'].includes(u.manager.role)) return u.manager
       if (u.role === 'TECHNICIAN' && u.manager?.role === 'AREA_HEAD') return u.manager
       return null
@@ -220,7 +241,7 @@ export function createActivationsService({ customerScope, now = Date.now }) {
      * @param {{ day?: string, month?: string, from?: string, to?: string, zone?: string, leadSource?: string, salesExecutive?: string,
      *   source?: 'enquiry'|'none', q?: string, page?: number, pageSize?: number }} query
      */
-    async list(actor, { day, month, from, to, zone, leadSource, salesExecutive, team: teamFilter, source, q, page = 1, pageSize = 30 }) {
+    async list(actor, { day, month, from, to, zone, leadSource, salesExecutive, team: teamFilter, doneBy: doneByFilter, source, q, page = 1, pageSize = 30 }) {
       let scope = await scopeWhere(actor)
       let period
       if (month) period = { from: monthStart(month), to: addDays(monthStart(nextMonth(month)), -1) }
@@ -280,6 +301,8 @@ export function createActivationsService({ customerScope, now = Date.now }) {
         salesExecutives: facet(all.map((r) => r.enquiry?.salesExecutive)),
         // The admin's Team filter (17 Dec 2026): team leaders' and area heads' teams; `unlinked` = nobody matched.
         teams: teamFacet(all),
+        // The admin's Done by filter (18 Dec 2026): each person's own activations — a team leader's, not their team's.
+        people: peopleFacet(all),
         unlinked: all.filter((r) => !r.doneBy).length,
         // Unmatched before enquiries were kept can't say "no enquiry" — nobody could have matched them.
         source: {
@@ -297,6 +320,7 @@ export function createActivationsService({ customerScope, now = Date.now }) {
           (!leadSource || r.enquiry?.leadSource === leadSource) &&
           (!salesExecutive || r.enquiry?.salesExecutive === salesExecutive) &&
           (!teamFilter || (teamFilter === 'unlinked' ? !r.doneBy : r.team?.id === teamFilter)) &&
+          (!doneByFilter || r.doneBy?.id === doneByFilter) &&
           (source !== 'enquiry' || r.enquiry) &&
           (source !== 'none' || (!r.enquiry && tracked(r))) &&
           (!text ||

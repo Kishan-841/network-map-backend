@@ -235,15 +235,20 @@ describe('area head: their technicians and themselves, in their zones (15 Dec 20
 // "Added by", matched to Names in Synnefo; the team is the team leader's (sales) or the area head's (technicians).
 describe('admin: done by and team (17 Dec 2026)', () => {
   const L = [...String(Date.now() + 7)].map((d) => 'klmnopqrst'[Number(d)]).join('')
-  const ids = { tl: `${S}-tm-tl`, se: `${S}-tm-se`, tech: `${S}-tm-tech`, ah: `${S}-tm-ah` }
+  const ids = { sm: `${S}-tm-sm`, tl: `${S}-tm-tl`, se: `${S}-tm-se`, tech: `${S}-tm-tech`, ah: `${S}-tm-ah` }
   const NAME = { se: `Seller ${L}`, tl: `Leader ${L}`, tech: `Fixer ${L}` }
   const since = new Date('2026-01-01T00:00:00Z')
   beforeAll(async () => {
     const { nameKey } = await import('../src/lib/synnefo-name.js')
-    const user = (id, role, managerId) =>
-      prisma.user.create({ data: { id, name: `${role} ${L}`, email: `${id}@t.local`, passwordHash: 'x', role, ...(managerId && { managerId }) } })
-    await user(ids.tl, 'TEAM_LEADER')
-    await user(ids.se, 'SALES_EXECUTIVE', ids.tl)
+    const user = (id, role, managerId, teamLeaderId) =>
+      prisma.user.create({
+        data: { id, name: `${role} ${L}`, email: `${id}@t.local`, passwordHash: 'x', role, ...(managerId && { managerId }), ...(teamLeaderId && { teamLeaderId }) },
+      })
+    // As in production: everyone in sales reports to the sales manager (managerId); an executive's team leader is
+    // teamLeaderId (18 Dec 2026 — #51 read managerId and put every sale in the sales manager's team).
+    await user(ids.sm, 'SALES_MANAGER')
+    await user(ids.tl, 'TEAM_LEADER', ids.sm)
+    await user(ids.se, 'SALES_EXECUTIVE', ids.sm, ids.tl)
     await user(ids.ah, 'AREA_HEAD')
     await user(ids.tech, 'TECHNICIAN', ids.ah)
     const claim = (userId, name) =>
@@ -270,6 +275,7 @@ describe('admin: done by and team (17 Dec 2026)', () => {
     await prisma.synnefoNameClaim.deleteMany({ where: { userId: { in: Object.values(ids) } } })
     await prisma.user.deleteMany({ where: { id: { in: [ids.se, ids.tech] } } })
     await prisma.user.deleteMany({ where: { id: { in: [ids.tl, ids.ah] } } })
+    await prisma.user.deleteMany({ where: { id: ids.sm } })
   })
   const zone = { zone: `${S} TEAMZONE` }
   const byName = (r) => Object.fromEntries(r.body.data.rows.map((x) => [x.username.replace(`${S}-`, ''), x]))
@@ -295,6 +301,18 @@ describe('admin: done by and team (17 Dec 2026)', () => {
     expect(r.body.data.facets.unlinked).toBeGreaterThanOrEqual(1)
     expect(Object.keys(byName(await get(IDS.admin, { ...zone, team: ids.tl }))).sort()).toEqual(['tm-se', 'tm-tl'])
     expect(Object.keys(byName(await get(IDS.admin, { ...zone, team: 'unlinked' })))).toEqual(['tm-none'])
+  })
+  it('a Done by filter with each person and their count — a team leader\'s own, not their team\'s', async () => {
+    const r = await get(IDS.admin, zone)
+    expect(r.body.data.facets.people).toEqual(
+      expect.arrayContaining([
+        { value: ids.tl, label: `TEAM_LEADER ${L}`, role: 'TEAM_LEADER', count: 1 },
+        { value: ids.se, label: `SALES_EXECUTIVE ${L}`, role: 'SALES_EXECUTIVE', count: 1 },
+        { value: ids.tech, label: `TECHNICIAN ${L}`, role: 'TECHNICIAN', count: 1 },
+      ]),
+    )
+    expect(Object.keys(byName(await get(IDS.admin, { ...zone, doneBy: ids.tl })))).toEqual(['tm-tl'])
+    expect((await get(IDS.admin, { ...zone, doneBy: 'nope' })).body.data.rows).toEqual([])
   })
   it('a team id that is not a team leader / area head is just an empty filter, never an error', async () => {
     expect((await get(IDS.admin, { ...zone, team: 'nope' })).body.data.rows).toEqual([])
