@@ -43,6 +43,9 @@ enum Role {
   /// Field technician: reads complaints, customers and the network in their
   /// zones; reports to exactly one AREA_HEAD (User.managerId).
   TECHNICIAN
+  /// Sees buildings, map, network, alerts, cuts, power jobs, POP maintenance as the admin does; changes
+  /// nothing — spec 2026-12-18-read-only-role.
+  READ_ONLY
 }
 
 /// The state of a building's assignment to a sales user. Only one row per
