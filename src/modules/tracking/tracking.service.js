@@ -18,11 +18,27 @@ const dayRange = (day) => {
   return { gte: start, lt: new Date(start.getTime() + 86400_000) }
 }
 
-/** Who this person may follow: an area head their technicians, the admin every technician, a technician themselves. */
+/** Roles whose phones send their location (sales executives since 18 Dec 2026). */
+export const TRACKED_ROLES = ['TECHNICIAN', 'SALES_EXECUTIVE']
+
+/**
+ * Who this person may follow (spec docs/superpowers/specs/2026-12-18-sales-exec-tracking-design.md):
+ * the admin every technician and sales executive, an area head their technicians, a team leader
+ * their sales executives (teamLeaderId), a sales manager theirs (managerId), a tracked person themselves.
+ */
 function followWhere(actor) {
-  if (actor?.role === 'ADMIN') return { role: 'TECHNICIAN' }
+  if (actor?.role === 'ADMIN') return { role: { in: TRACKED_ROLES } }
   if (actor?.role === 'AREA_HEAD') return { role: 'TECHNICIAN', managerId: actor.id }
-  if (actor?.role === 'TECHNICIAN') return { id: actor.id }
+  if (actor?.role === 'TEAM_LEADER') return { role: 'SALES_EXECUTIVE', teamLeaderId: actor.id }
+  if (actor?.role === 'SALES_MANAGER') return { role: 'SALES_EXECUTIVE', managerId: actor.id }
+  if (TRACKED_ROLES.includes(actor?.role)) return { id: actor.id }
+  return null
+}
+
+/** A technician's team is their area head (managerId); a sales executive's their team leader. */
+function teamOf(u) {
+  if (u.role === 'TECHNICIAN' && u.manager) return { id: u.manager.id, name: u.manager.name, kind: 'AREA_HEAD' }
+  if (u.role === 'SALES_EXECUTIVE' && u.teamLeader) return { id: u.teamLeader.id, name: u.teamLeader.name, kind: 'TEAM_LEADER' }
   return null
 }
 
@@ -70,7 +86,7 @@ export function createTrackingService({ now = () => new Date() } = {}) {
 
   return {
     async savePoints(actor, { points = [], events = [], sentAt }) {
-      if (actor?.role !== 'TECHNICIAN') throw ApiError.forbidden('Only technicians send their location')
+      if (!TRACKED_ROLES.includes(actor?.role)) throw ApiError.forbidden('Only technicians and sales executives send their location')
       const off = sentAt ? now().getTime() - new Date(sentAt).getTime() : 0
       const shift = Number.isFinite(off) && Math.abs(off) > SKEW_MS ? off : 0
       const okPoints = usable(points, shift)
@@ -88,11 +104,15 @@ export function createTrackingService({ now = () => new Date() } = {}) {
       return { saved: p.count, skipped, days }
     },
 
-    /** Each technician this person follows, with their last point and today's summary. */
+    /** Each person this actor follows, with their role, team, last point and today's summary. */
     async team(actor) {
       const where = followWhere(actor)
-      if (!where || actor.role === 'TECHNICIAN') throw ApiError.forbidden('No team to follow for your role')
-      const people = await prisma.user.findMany({ where: { ...where, isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } })
+      if (!where || TRACKED_ROLES.includes(actor.role)) throw ApiError.forbidden('No team to follow for your role')
+      const people = await prisma.user.findMany({
+        where: { ...where, isActive: true },
+        select: { id: true, name: true, role: true, manager: { select: { id: true, name: true } }, teamLeader: { select: { id: true, name: true } } },
+        orderBy: { name: 'asc' },
+      })
       const ids = people.map((u) => u.id)
       const today = istDay(now())
       const [lasts, days] = await Promise.all([
@@ -103,11 +123,12 @@ export function createTrackingService({ now = () => new Date() } = {}) {
       const dayOf = new Map(days.map((d) => [d.userId, d]))
       return {
         today,
-        rows: people.map((user) => {
-          const l = lastOf.get(user.id)
-          const d = dayOf.get(user.id)
+        rows: people.map((u) => {
+          const l = lastOf.get(u.id)
+          const d = dayOf.get(u.id)
           return {
-            user,
+            user: { id: u.id, name: u.name, role: u.role },
+            team: teamOf(u),
             last: l ? { at: l.at, latitude: l.latitude, longitude: l.longitude, accuracy: l.accuracy } : null,
             today: d ? { distanceMeters: d.distanceMeters, pointCount: d.pointCount, firstAt: d.firstAt, lastAt: d.lastAt, gaps: d.gaps } : null,
           }

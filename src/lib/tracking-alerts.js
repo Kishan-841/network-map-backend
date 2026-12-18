@@ -1,7 +1,8 @@
 /**
- * When a technician goes silent — no location for 30 minutes during an open working day — and who
- * is told (owner, 30 Nov 2026): the technician (every 30 min, at most 3 times) and their area head
- * (once). Pure.
+ * When a tracked person (technician or sales executive) goes silent — no location for 30 minutes
+ * during an open working day — and who is told (owner, 30 Nov 2026): the person (every 30 min, at most
+ * 3 times; the `technician` part) and their leader once (the `areaHead` part: a technician's area head,
+ * a sales executive's team leader). Pure. The words are role-neutral on purpose.
  */
 export const SILENT_MIN = 30
 export const REMIND_MIN = 30

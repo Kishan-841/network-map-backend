@@ -4,12 +4,12 @@ import jwt from 'jsonwebtoken'
 import { createApp } from '../src/app.js'
 import { env } from '../src/config/env.js'
 import { prisma } from '../src/lib/prisma.js'
-import { createTrackingAlerts } from '../src/modules/tracking/tracking-alerts.service.js'
+import { createTrackingAlerts, silentTechnicians } from '../src/modules/tracking/tracking-alerts.service.js'
 
 // GPS-off / silent-technician notifications (owner, 30 Nov 2026).
 const app = createApp()
 const S = `tal-${Date.now()}`
-const IDS = { head: `${S}-head`, tech: `${S}-tech`, other: `${S}-other` }
+const IDS = { head: `${S}-head`, tech: `${S}-tech`, other: `${S}-other`, sm: `${S}-sm`, tl: `${S}-tl`, se: `${S}-se` }
 const as = (id) => ['Authorization', `Bearer ${jwt.sign({ sub: id }, env.jwtSecret, { audience: 'staff', expiresIn: '1h' })}`]
 // A fixed working-day clock: 30 Nov 2026, IST.
 const T = (h, m) => new Date(Date.UTC(2026, 10, 30, h, m) - 5.5 * 3600_000)
@@ -24,9 +24,16 @@ beforeAll(async () => {
   await prisma.attendanceDay.create({ data: { userId: IDS.other, date: new Date('2026-11-30'), startedAt: T(9, 40) } })
   await prisma.locationPoint.create({ data: { userId: IDS.tech, at: T(11, 0), latitude: 18.5, longitude: 73.8 } })
   await prisma.locationPoint.create({ data: { userId: IDS.other, at: T(11, 20), latitude: 18.5, longitude: 73.8 } })
+  // A sales executive: managerId is their sales manager, teamLeaderId their team leader.
+  await user(IDS.sm, 'SALES_MANAGER')
+  await user(IDS.tl, 'TEAM_LEADER', { managerId: IDS.sm })
+  await user(IDS.se, 'SALES_EXECUTIVE', { managerId: IDS.sm, teamLeaderId: IDS.tl })
+  await prisma.attendanceDay.create({ data: { userId: IDS.se, date: new Date('2026-11-30'), startedAt: T(9, 40) } })
+  await prisma.locationPoint.create({ data: { userId: IDS.se, at: T(11, 0), latitude: 18.5, longitude: 73.8 } })
 })
 afterAll(async () => {
-  await prisma.user.deleteMany({ where: { id: { in: [IDS.tech, IDS.other] } } })
+  await prisma.user.deleteMany({ where: { id: { in: [IDS.tech, IDS.other, IDS.se] } } })
+  await prisma.user.deleteMany({ where: { id: IDS.tl } })
   await prisma.user.deleteMany({ where: { id: { in: Object.values(IDS) } } })
   await prisma.$disconnect()
 })
@@ -104,5 +111,37 @@ describe('the silent-technician check', () => {
     await prisma.trackingAlert.deleteMany({ where: { userId: IDS.tech } })
     await createTrackingAlerts({ push: gone, now: () => T(13, 0) }).run({ only: [IDS.tech] })
     expect(await prisma.staffPushToken.count({ where: { token: tok('t') } })).toBe(0)
+  })
+})
+
+describe('a silent sales executive', () => {
+  const sent = []
+  const push = { send: async (msgs) => (sent.push(...msgs), msgs.map(() => ({ status: 'ok' }))) }
+  const at = (now) => createTrackingAlerts({ push, now: () => now })
+  const to = (n) => sent.filter((m) => m.to === tok(n))
+
+  beforeAll(async () => {
+    for (const [who, n] of [[IDS.se, 'se'], [IDS.tl, 'tl'], [IDS.sm, 'sm']]) {
+      await prisma.staffPushToken.create({ data: { userId: who, token: tok(n), platform: 'android' } })
+    }
+  })
+
+  it('is told like a technician; their team leader is told once (not the sales manager)', async () => {
+    const r = await at(T(11, 35)).run({ only: [IDS.se] })
+    expect(r).toEqual({ checked: 1, alerted: 1 })
+    expect(to('se')).toHaveLength(1)
+    expect(to('se')[0]).toMatchObject({ title: 'Your location isn’t reaching Gazon', data: { kind: 'tracking-silent', userId: IDS.se } })
+    expect(to('tl')).toHaveLength(1)
+    expect(to('tl')[0].title).toBe(`No location from ${IDS.se}`)
+    expect(to('sm')).toHaveLength(0)
+    await at(T(12, 6)).run({ only: [IDS.se] })
+    expect(to('se')).toHaveLength(2)
+    expect(to('tl')).toHaveLength(1)
+  })
+  it("the web Today page's silent list stays technicians only", async () => {
+    expect(await silentTechnicians(T(11, 35), { id: { in: [IDS.se, IDS.tech] } })).toEqual([{ user: { id: IDS.tech, name: IDS.tech }, since: expect.any(Date) }])
+  })
+  it('no wording calls them a technician', () => {
+    expect(JSON.stringify(sent).toLowerCase()).not.toContain('technician')
   })
 })
