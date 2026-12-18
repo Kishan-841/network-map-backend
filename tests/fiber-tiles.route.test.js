@@ -10,7 +10,7 @@ import { tileCacheStats, tileFibers } from '../src/modules/fiber-tiles/fiber-til
 // Fibre map tiles (spec docs/superpowers/specs/2026-11-26-fibre-tiles-design.md).
 const STAMP = Date.now()
 const app = createApp()
-const IDS = { surveyor: `ftl-surveyor-${STAMP}`, leader: `ftl-leader-${STAMP}`, gone: `ftl-gone-${STAMP}` }
+const IDS = { surveyor: `ftl-surveyor-${STAMP}`, leader: `ftl-leader-${STAMP}`, gone: `ftl-gone-${STAMP}`, ro: `ftl-ro-${STAMP}` }
 const bearer = (id) => ['Authorization', `Bearer ${jwt.sign({ sub: id }, env.jwtSecret, { audience: 'staff', expiresIn: '1h' })}`]
 const F = {}
 let Z1
@@ -41,6 +41,7 @@ beforeAll(async () => {
       { id: IDS.surveyor, name: 'FTL surveyor', email: `${IDS.surveyor}@vitest.local`, passwordHash: 'x', role: 'SURVEYOR' },
       { id: IDS.leader, name: 'FTL leader', email: `${IDS.leader}@vitest.local`, passwordHash: 'x', role: 'TEAM_LEADER' },
       { id: IDS.gone, name: 'FTL gone', email: `${IDS.gone}@vitest.local`, passwordHash: 'x', role: 'SURVEYOR' },
+      { id: IDS.ro, name: 'FTL read-only', email: `${IDS.ro}@vitest.local`, passwordHash: 'x', role: 'READ_ONLY' },
     ],
   })
   await prisma.user.update({ where: { id: IDS.surveyor }, data: { assignedZones: { connect: { id: Z1.id } } } })
@@ -136,5 +137,19 @@ describe('what a tile may show (same rules as GET /fibers)', () => {
   })
   it('the core filter', async () => {
     expect(ours(await tileFibers({ id: 'test-admin', role: 'ADMIN', zoneIds: [] }, T, [48]))).toEqual([F.D])
+  })
+})
+
+describe('READ_ONLY reads the admin tiles', () => {
+  const bin = (r, cb) => { const c = []; r.on('data', (d) => c.push(d)); r.on('end', () => cb(null, Buffer.concat(c))) }
+  it('gets a tile session, and its tile is byte-identical to the admin one', async () => {
+    const ro = await session(IDS.ro)
+    expect(typeof ro.token).toBe('string')
+    const adm = await session('test-admin')
+    const a = await request(app).get(tileUrl(adm.token)).buffer(true).parse(bin)
+    const r = await request(app).get(tileUrl(ro.token)).buffer(true).parse(bin)
+    expect(a.status).toBe(200)
+    expect(r.status).toBe(200)
+    expect(Buffer.compare(r.body, a.body)).toBe(0)
   })
 })

@@ -44,6 +44,8 @@ export async function readTileUser(token) {
   }
   const user = await userRepository.findById(payload.sub)
   if (!user || !user.isActive) throw ApiError.unauthorized()
+  // READ_ONLY (view-only login) sees exactly what an ADMIN sees.
+  if (user.role === 'READ_ONLY') return { id: user.id, role: 'ADMIN', zoneIds: [] }
   if (!TILE_ROLES.includes(user.role)) throw ApiError.forbidden()
   return { id: user.id, role: user.role, zoneIds: (user.assignedZones ?? []).map((z) => z.id) }
 }

@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken'
 import { env } from '../config/env.js'
 import { ApiError } from '../lib/api-error.js'
+import { readOnlyAccess } from '../lib/read-only.js'
 import { userRepository } from '../modules/users/user.repository.js'
 
 export async function requireAuth(req, res, next) {
@@ -31,6 +32,13 @@ export async function requireAuth(req, res, next) {
       // The zones they work. Fiber, POP and closure visibility reads these,
       // and `findById` already loads them — no extra query per request.
       zoneIds: (user.assignedZones ?? []).map((zone) => zone.id),
+    }
+    if (user.role === 'READ_ONLY') {
+      // View-only login: allowed areas are read as the ADMIN sees them, the
+      // rest is refused here so no route needs to know about this role.
+      const access = readOnlyAccess(req.method, `${req.baseUrl}${req.path}`)
+      if (access === 'deny') return next(ApiError.forbidden('This login is view-only'))
+      if (access === 'admin') req.user = { ...req.user, role: 'ADMIN', readOnly: true, realRole: 'READ_ONLY' }
     }
     next()
   } catch (err) {
