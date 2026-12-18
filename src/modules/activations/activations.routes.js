@@ -45,6 +45,8 @@ activationRoutes.get(
         salesExecutive: text(120),
         // A team leader's / area head's user id, or 'unlinked' (17 Dec 2026).
         team: text(64),
+        // A person's user id: only activations credited to them (18 Dec 2026).
+        doneBy: text(64),
         source: z.enum(['enquiry', 'none']).optional(),
         q: text(80),
         page: int(1, 10_000),
