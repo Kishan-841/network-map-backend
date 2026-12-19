@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  RENEWAL_WINDOW_DAYS, windowStart, inWindow, daysSinceExpiry, toLeadFields, collectLapsed, renewedCap,
+  RENEWAL_WINDOW_DAYS, isDeactive, windowStart, inWindow, daysSinceExpiry, toLeadFields, collectLapsed, renewedCap,
 } from '../src/lib/renewals.js'
 
 // 19 Dec 2026, 10:00 IST
@@ -71,11 +71,19 @@ describe('collectLapsed', () => {
       grid({ Name: 'Asha later row' }),
     ]
     const out = collectLapsed(rows, NOW)
-    expect([...out.inWindow.keys()].sort()).toEqual(['asha01', 'dis1'])
+    // Owner, 19 Dec 2026: Deactive only — Disabled rows never become leads (still `seen`, so stored leads update).
+    expect([...out.inWindow.keys()].sort()).toEqual(['asha01'])
     expect(out.inWindow.get('asha01').name).toBe('Asha later row')
     // every non-Active username read, in the window or not
     expect([...out.seen.keys()].sort()).toEqual(['asha01', 'dis1', 'future1', 'noexp', 'old1'])
-    expect(out.breakdown).toMatchObject({ read: 8, active: 1, noUsername: 1, duplicate: 1, inWindow: 2 })
+    expect(out.breakdown).toMatchObject({ read: 8, active: 1, noUsername: 1, duplicate: 1, inWindow: 1, disabled: 1 })
+  })
+})
+
+describe('isDeactive', () => {
+  it('matches Synnefo\'s Deactive text (and Deactivated), trimmed, any case; nothing else', () => {
+    expect(['Deactive', ' deactive ', 'DEACTIVE', 'Deactivated'].every(isDeactive)).toBe(true)
+    expect(['Disabled', 'Active', '', null, 'Inactive'].some(isDeactive)).toBe(false)
   })
 })
 

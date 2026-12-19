@@ -1,6 +1,6 @@
 import { prisma as realPrisma } from '../../lib/prisma.js'
 import { ApiError } from '../../lib/api-error.js'
-import { daysSinceExpiry, windowStart } from '../../lib/renewals.js'
+import { DEACTIVE_TEXTS, daysSinceExpiry, windowStart } from '../../lib/renewals.js'
 
 /**
  * Renewal calls (spec docs/superpowers/specs/2026-12-19-renewal-calls-design.md). One caller per customer: a claim is
@@ -26,7 +26,9 @@ export function renewalScope(actor) {
 
 /** The view's filter (without scope). Not-renewed views list only expiries inside the 150-day window. */
 export function viewWhere(view, actor, now = new Date()) {
-  const win = { planExpiresAt: { gte: windowStart(now), lte: now }, renewedAt: null }
+  // Only Deactive customers are called (owner, 19 Dec 2026): a lead Synnefo now shows as Disabled is not listed.
+  const deactive = { OR: DEACTIVE_TEXTS.map((t) => ({ synnefoStatus: { equals: t, mode: 'insensitive' } })) }
+  const win = { planExpiresAt: { gte: windowStart(now), lte: now }, renewedAt: null, AND: [deactive] }
   switch (view) {
     case 'todo':
       return {

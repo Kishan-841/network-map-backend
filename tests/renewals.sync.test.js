@@ -73,6 +73,15 @@ describe('renewal sync', () => {
     expect(stored.find((l) => l.username === `${S}-nozone`)).toMatchObject({ zoneName: 'FREE ZONE', zoneId: null })
   })
 
+  it('Disabled rows never become leads and are counted; a stored lead turning Disabled is updated (and so unlisted)', async () => {
+    await prisma.renewalLead.create({ data: { ...base(), username: `${S}-was`, name: 'Was' } })
+    const out = await sync(fakeClient([grid('dis', { Status: 'Disabled' }), grid('was', { Status: 'Disabled' }), grid('a', { Status: 'Deactivated' })])).runOnce()
+    expect(out).toMatchObject({ read: 3, inWindow: 1, disabled: 2, created: 1, updated: 1 })
+    const byUser = Object.fromEntries((await leads()).map((l) => [l.username.slice(S.length + 1), l]))
+    expect(Object.keys(byUser).sort()).toEqual(['a', 'was'])
+    expect(byUser.was.synnefoStatus).toBe('Disabled')
+  })
+
   it('updates Synnefo fields but never the call fields', async () => {
     await prisma.renewalLead.create({
       data: { ...base(), username: `${S}-a`, name: 'Old', ownerId: `${S}-tech`, callStatus: 'READY_TO_RENEW', note: 'keep me', claimedAt: new Date() },

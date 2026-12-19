@@ -50,6 +50,10 @@ async function freshLeads() {
   L.unreach = await lead('unreach', { ownerId: IDS.techA2, claimedAt: new Date(), callStatus: 'NOT_REACHABLE' })
   L.ready = await lead('ready', { ownerId: IDS.techA, claimedAt: new Date(), callStatus: 'READY_TO_RENEW' })
   L.notRenewing = await lead('notrenewing', { ownerId: IDS.techA, claimedAt: new Date(), callStatus: 'NOT_RENEWING' })
+  // Disabled in Synnefo: never listed (owner, 19 Dec 2026); Deactivated spelling still is.
+  L.disabled = await lead('disabled', { synnefoStatus: 'Disabled' })
+  L.disabledMine = await lead('disabledmine', { synnefoStatus: 'Disabled', ownerId: IDS.techA, callStatus: 'READY_TO_RENEW' })
+  L.deactivated = await lead('deactivated', { synnefoStatus: 'DEACTIVATED' }) // the sync stores Synnefo's text trimmed
 }
 
 beforeAll(async () => {
@@ -87,14 +91,14 @@ describe('GET /renewals — views, scope, counts', () => {
   it('to-do for a technician: their zones, in the window, not renewed, no status / due call-later / not reachable', async () => {
     const res = await list('techA')
     expect(res.status).toBe(200)
-    expect(names(res.body.data.rows)).toEqual(['free', 'free2', 'laterdue', 'race', 'unreach'])
-    expect(res.body.data).toMatchObject({ total: 5, page: 1, pageSize: 30 })
+    expect(names(res.body.data.rows)).toEqual(['deactivated', 'free', 'free2', 'laterdue', 'race', 'unreach'])
+    expect(res.body.data).toMatchObject({ total: 6, page: 1, pageSize: 30 })
   })
 
   it('counts every view for the current scope', async () => {
     const res = await list('techA')
     expect(res.body.data.counts).toEqual({
-      todo: 5, all: 8, mine: 4, call_later: 2, not_reachable: 1, ready: 1, not_renewing: 1, renewed: 1,
+      todo: 6, all: 9, mine: 4, call_later: 2, not_reachable: 1, ready: 1, not_renewing: 1, renewed: 1,
     })
   })
 
@@ -131,7 +135,7 @@ describe('GET /renewals — views, scope, counts', () => {
 
   it('admin sees every zone and leads with no matched zone; zoneId narrows', async () => {
     const res = await list('admin')
-    expect(names(res.body.data.rows)).toEqual(['free', 'free2', 'laterdue', 'nozone', 'race', 'unreach', 'zoneb'])
+    expect(names(res.body.data.rows)).toEqual(['deactivated', 'free', 'free2', 'laterdue', 'nozone', 'race', 'unreach', 'zoneb'])
     const z = await list('admin', `&zoneId=${zB.id}`)
     expect(names(z.body.data.rows)).toEqual(['zoneb'])
   })
@@ -149,7 +153,7 @@ describe('GET /renewals — views, scope, counts', () => {
 
   it('pages', async () => {
     const res = await list('techA', '&pageSize=2&page=2')
-    expect(res.body.data).toMatchObject({ total: 5, page: 2, pageSize: 2 })
+    expect(res.body.data).toMatchObject({ total: 6, page: 2, pageSize: 2 })
     expect(res.body.data.rows).toHaveLength(2)
   })
 

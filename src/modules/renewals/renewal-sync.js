@@ -1,5 +1,5 @@
 import { prisma as realPrisma } from '../../lib/prisma.js'
-import { collectLapsed, inWindow, renewedCap } from '../../lib/renewals.js'
+import { collectLapsed, inWindow, isDeactive, renewedCap } from '../../lib/renewals.js'
 import { SynnefoLayoutError, SynnefoLoginError, SynnefoRequestError } from '../../lib/synnefo/errors.js'
 
 /**
@@ -9,7 +9,7 @@ import { SynnefoLayoutError, SynnefoLoginError, SynnefoRequestError } from '../.
  *    `1`=Active, `0`=Deactive, `2`=Disabled, and `0` answers every non-Active row (Deactive AND Disabled; 25,041 rows vs
  *    17,058 Active). The grid's `plan_expiry` filter answered HTTP 500 for a `YYYY-MM` value, so the 150-day window is
  *    applied here, from each row's Expiry Date.
- * 2. Upsert by username: a new lead only when its expiry is in the window; a stored lead gets Synnefo's fields refreshed
+ * 2. Upsert by username: a new lead only for a Deactive customer (owner: never Disabled) whose expiry is in the window; a stored lead gets Synnefo's fields refreshed
  *    whatever its expiry (a blank cell never erases). Owner / status / note are never written here, except step 4.
  * 3. A stored, not-yet-renewed lead missing from the read whose username is in our Customer table (which holds only
  *    Synnefo Active customers) is RENEWED. A moving read (total changed, rows slid) or more than `maxRenewed` at once
@@ -100,13 +100,14 @@ export function createRenewalSync({
     const at = now()
     const summary = {
       status: 'RUNNING', startedAt: at, finishedAt: null, error: null,
-      read: 0, inWindow: 0, created: 0, updated: 0, renewed: 0, relapsed: 0, renewedSkipped: null,
+      read: 0, inWindow: 0, disabled: 0, created: 0, updated: 0, renewed: 0, relapsed: 0, renewedSkipped: null,
     }
     try {
       const { rows, moved: movedRead } = await readAll(startedAt)
       const { seen, inWindow: lapsed, breakdown } = collectLapsed(rows, at)
       summary.read = breakdown.read
       summary.inWindow = breakdown.inWindow
+      summary.disabled = breakdown.disabled
       const moved = movedRead || breakdown.duplicate > 0
 
       const zones = new Map((await prisma.zone.findMany({ select: { id: true, name: true } })).map((z) => [z.name.trim().toLowerCase(), z.id]))
@@ -140,7 +141,7 @@ export function createRenewalSync({
         }
         // Renewed once, lapsed again since (a later expiry, inside the window): a new lapse starts fresh — the last
         // cycle's caller and status are cleared (its events stay) and a RELAPSED event marks the restart.
-        const relapsed = Boolean(old.renewedAt && fields.planExpiresAt && inWindow(fields.planExpiresAt, at) && fields.planExpiresAt > old.planExpiresAt)
+        const relapsed = Boolean(old.renewedAt && isDeactive(fields.synnefoStatus) && fields.planExpiresAt && inWindow(fields.planExpiresAt, at) && fields.planExpiresAt > old.planExpiresAt)
         if (relapsed) Object.assign(data, FRESH)
         if (Object.keys(data).length) updates.push({ id: old.id, data, relapsed })
       }

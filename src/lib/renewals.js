@@ -29,6 +29,12 @@ export function daysSinceExpiry(expiresAt, now = new Date()) {
 }
 
 const isActive = (status) => String(status ?? '').trim().toLowerCase() === 'active'
+/**
+ * Synnefo's "Deactive" (the only text seen live, 19 Dec 2026, next to "Active" and "Disabled"); "Deactivated" accepted
+ * too. Only these customers are called (owner, 19 Dec 2026) — Disabled ones never.
+ */
+export const DEACTIVE_TEXTS = ['deactive', 'deactivated']
+export const isDeactive = (status) => DEACTIVE_TEXTS.includes(String(status ?? '').trim().toLowerCase())
 
 /** One customer-grid row → the RenewalLead fields Synnefo owns (never the call fields). */
 export function toLeadFields(gridRow, index) {
@@ -47,11 +53,11 @@ export function toLeadFields(gridRow, index) {
 }
 
 /**
- * Non-Active grid rows → `seen` (every username read, any expiry) and `inWindow` (expiry in the last 150 days), one per
- * username (the later row wins), with counts.
+ * Non-Active grid rows → `seen` (every username read, any expiry or status) and `inWindow` (Deactive, expiry in the last
+ * 150 days), one per username (the later row wins), with counts (`disabled` = non-Active rows that are not Deactive).
  */
 export function collectLapsed(gridRows, now = new Date()) {
-  const breakdown = { read: gridRows.length, active: 0, noUsername: 0, duplicate: 0, inWindow: 0 }
+  const breakdown = { read: gridRows.length, active: 0, noUsername: 0, duplicate: 0, inWindow: 0, disabled: 0 }
   const seen = new Map()
   const lapsed = new Map()
   gridRows.forEach((gridRow, index) => {
@@ -66,6 +72,11 @@ export function collectLapsed(gridRows, now = new Date()) {
     }
     if (seen.has(fields.username)) breakdown.duplicate += 1
     seen.set(fields.username, fields)
+    if (!isDeactive(fields.synnefoStatus)) {
+      breakdown.disabled += 1 // Disabled (or any other non-Active text): never a lead, but a stored lead still updates
+      lapsed.delete(fields.username)
+      return
+    }
     if (inWindow(fields.planExpiresAt, now)) lapsed.set(fields.username, fields)
     else lapsed.delete(fields.username)
   })
