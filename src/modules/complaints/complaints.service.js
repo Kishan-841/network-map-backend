@@ -1,6 +1,8 @@
 import { ApiError } from '../../lib/api-error.js'
 import { OPEN_STATUSES } from '../../lib/complaints/map-row.js'
 import { istDay } from '../../lib/visit-plan.js'
+import { boundingBox, haversineMeters, pointInPolygon } from '../../lib/geo.js'
+import { foldBuildingName } from '../../lib/customers.js'
 import { createCustomerScope } from '../customers/customer-scope.js'
 
 const SYNC_ID = 'synnefo'
@@ -55,6 +57,8 @@ export function createComplaintsService({
   function statusWhere(status, since) {
     if (status === 'all') return null
     if (status === 'open') return { status: { in: OPEN_STATUSES } }
+    // The app tab's default (spec 2026-12-19): today's, plus anything older that is still open.
+    if (status === 'today_or_open') return { OR: [{ raisedAt: { gte: since } }, { status: { in: OPEN_STATUSES } }] }
     if (TODAY_STATUSES[status]) return { status: { in: TODAY_STATUSES[status] }, modifiedAt: { gte: since } }
     return { status }
   }
@@ -227,5 +231,112 @@ export function createComplaintsService({
     return { open: await repo.count({ customer: customerWhere, status: { in: OPEN_STATUSES } }) }
   }
 
-  return { listComplaints, getComplaint, syncStatus, openCount }
+  /** Hour-wise chart (spec 2026-12-19 §2): complaints raised today (IST) in scope, all 24 IST hours. */
+  async function hourly(actor) {
+    const since = istMidnight()
+    const customerWhere = await (await customerScope.of(actor)).where()
+    const times = await repo.listRaisedAt({ customer: customerWhere, raisedAt: { gte: since } })
+    const hours = Array.from({ length: 24 }, (_, hour) => ({ hour, count: 0 }))
+    for (const t of times) {
+      const hour = Math.floor((t.getTime() - since.getTime()) / 3600_000)
+      if (hour >= 0 && hour < 24) hours[hour].count += 1
+    }
+    return { day: istDay(since), hours }
+  }
+
+  /** The complaint for Fetch location, or the same 404 its page gives when it is outside the actor's scope. */
+  async function locationComplaint(id, actor) {
+    const c = await repo.findForLocation(id)
+    if (!c || !(await customerScope.of(actor)).canRead(c.customer)) throw ApiError.notFound('Complaint not found')
+    return c
+  }
+
+  const NEARBY_RADIUS_M = 100
+  const NEARBY_MAX = 5
+
+  /** Roles that see every zone; everyone else is held to their own zones plus the customer's (security review, 19 Dec). */
+  const ALL_ZONES = ['ADMIN', 'SUPERVISOR']
+  const outsideZones = () => new ApiError(422, 'OUTSIDE_ZONES', 'This spot is outside our zones — ask an admin')
+
+  /** The customer's own zone: its building's, else the zone its Synnefo zone name folds to. */
+  function customerZone(zones, customer) {
+    if (customer.building?.zoneId) return zones.find((z) => z.id === customer.building.zoneId) ?? null
+    const fold = foldBuildingName(customer.networkZone)
+    return fold ? (zones.find((z) => foldBuildingName(z.name) === fold) ?? null) : null
+  }
+
+  /**
+   * "Is it one of these?" (spec 2026-12-19 §3b, §5): up to 5 of our buildings within 100 m, nearest first — id, name
+   * and distance only. `linkable` = the actor may put the customer under it (PATCH /customers/:id/building checks the
+   * building's read rule). Never blocks: a zone-scoped actor standing inside one of their zones or the customer's
+   * (boundary) also sees the buildings they can't link, by name and distance with `id: null`; anywhere else (outside
+   * every drawn boundary, or a zone with none) only the ones they can link — buildings they already read, so the
+   * endpoint can't be walked across the city to learn others' names.
+   */
+  async function nearbyBuildings(id, { latitude, longitude }, actor) {
+    const c = await locationComplaint(id, actor)
+    let showForeign = true
+    if (!ALL_ZONES.includes(actor?.role)) {
+      const zones = await repo.zonesForLocation()
+      const allowed = new Set(actor?.zoneIds ?? [])
+      const own = customerZone(zones, c.customer)
+      if (own) allowed.add(own.id)
+      showForeign = zones.some((z) => allowed.has(z.id) && pointInPolygon(latitude, longitude, z.boundary))
+    }
+    const [candidates, canRead] = await Promise.all([
+      repo.buildingsInBox(boundingBox(latitude, longitude, NEARBY_RADIUS_M)),
+      buildingService.readScope(actor),
+    ])
+    const buildings = candidates
+      .map((b) => ({ b, distanceMeters: Math.round(haversineMeters(latitude, longitude, b.latitude, b.longitude)) }))
+      .map((x) => ({ ...x, linkable: Boolean(canRead(x.b)) }))
+      .filter((x) => x.distanceMeters <= NEARBY_RADIUS_M && (showForeign || x.linkable))
+      .sort((x, y) => x.distanceMeters - y.distanceMeters || x.b.id.localeCompare(y.b.id))
+      .slice(0, NEARBY_MAX)
+      .map(({ b, distanceMeters, linkable }) => ({ id: linkable ? b.id : null, buildingName: b.buildingName, distanceMeters, linkable }))
+    return { buildings }
+  }
+
+  /**
+   * The zone for a new building (spec 2026-12-19 §4): the containing zone that is the customer's; else a containing
+   * zone of the actor's; else the customer's own zone. ADMIN / SUPERVISOR may also land in any other containing zone
+   * (before the customer's). Null = 422.
+   */
+  function zoneFor(zones, { latitude, longitude }, customer, actor) {
+    const own = customerZone(zones, customer)
+    const containing = zones.filter((z) => pointInPolygon(latitude, longitude, z.boundary))
+    const mine = new Set(actor?.zoneIds ?? [])
+    return (
+      containing.find((z) => z.id === own?.id) ??
+      containing.find((z) => mine.has(z.id)) ??
+      (ALL_ZONES.includes(actor?.role) ? containing[0] : null) ??
+      own ??
+      null
+    )
+  }
+
+  /** Fetch location → a new building, with the complaint's customer under it (spec 2026-12-19 §4). */
+  async function createBuildingFromComplaint(id, { buildingName, latitude, longitude }, actor) {
+    const c = await locationComplaint(id, actor)
+    if (c.customer.buildingId) throw ApiError.conflict('This customer is already under a building')
+    const zone = zoneFor(await repo.zonesForLocation(), { latitude, longitude }, c.customer, actor)
+    if (!zone) throw outsideZones()
+    const city = zone.city ? await repo.cityByName(zone.city.trim()) : null
+    const formattedAddress =
+      [c.address, c.customer.address, c.buildingText].map((v) => v?.trim()).find(Boolean) ?? `Added from complaint ${c.externalNo}`
+    const building = await repo.createBuildingForCustomer(c.customer.id, {
+      buildingName,
+      formattedAddress,
+      latitude,
+      longitude,
+      zoneId: zone.id,
+      ...(city && { cityId: city.id }),
+      source: 'COVERAGE',
+      createdById: actor.id,
+    })
+    if (!building) throw ApiError.conflict('This customer is already under a building')
+    return { building, customerId: c.customer.id }
+  }
+
+  return { listComplaints, getComplaint, syncStatus, openCount, hourly, nearbyBuildings, createBuildingFromComplaint }
 }

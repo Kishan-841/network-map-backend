@@ -47,4 +47,13 @@ export const complaintsController = {
   openCount: handle((req) => complaintsService.openCount(req.user)),
   get: handle((req) => complaintsService.getComplaint(req.params.id, req.user)),
   syncStatus: handle(() => complaintsService.syncStatus()),
+  hourly: handle((req) => complaintsService.hourly(req.user)),
+  nearbyBuildings: handle((req) => complaintsService.nearbyBuildings(req.params.id, req.validatedQuery, req.user)),
+  createBuilding: async (req, res, next) => {
+    try {
+      res.status(201).json({ success: true, data: await complaintsService.createBuildingFromComplaint(req.params.id, req.body, req.user) })
+    } catch (err) {
+      next(err)
+    }
+  },
 }

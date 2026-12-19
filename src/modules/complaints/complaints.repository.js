@@ -1,6 +1,9 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '../../lib/prisma.js'
 import { OPEN_STATUSES } from '../../lib/complaints/map-row.js'
+import { COVERAGE_REGISTRY, andWhere } from '../../lib/building-source.js'
+
+class TakenError extends Error {}
 
 export const complaintsRepository = {
   /**
@@ -121,6 +124,60 @@ export const complaintsRepository = {
         remarks: { orderBy: { position: 'asc' } },
       },
     }),
+
+  /** Raised times only, for the hour-wise chart (a day's complaints in scope — hundreds at most). */
+  listRaisedAt: async (where) => (await prisma.complaint.findMany({ where, select: { raisedAt: true } })).map((r) => r.raisedAt),
+
+  // ── Fetch location (spec 2026-12-19) ──
+
+  /** What scope, nearby and "new building" need: the customer's read-rule fields and the address hints. */
+  findForLocation: (id) =>
+    prisma.complaint.findUnique({
+      where: { id },
+      select: {
+        id: true, externalNo: true, address: true, buildingText: true,
+        customer: {
+          select: {
+            id: true, buildingId: true, address: true, networkZone: true,
+            building: { select: { id: true, zoneId: true, createdById: true, source: true, permissionApproval: true } },
+          },
+        },
+      },
+    }),
+
+  /** Our coverage buildings (+ approved societies; never acquisition rows or pending societies) in a box, with the read-rule fields. Capped. */
+  buildingsInBox: ({ minLat, maxLat, minLon, maxLon }) =>
+    prisma.building.findMany({
+      where: andWhere({ latitude: { gte: minLat, lte: maxLat }, longitude: { gte: minLon, lte: maxLon } }, COVERAGE_REGISTRY),
+      select: {
+        id: true, buildingName: true, latitude: true, longitude: true,
+        zoneId: true, createdById: true, source: true, permissionApproval: true,
+      },
+      take: 200,
+    }),
+
+  /** Every zone with its boundary (a few dozen), oldest first so a tie always resolves the same way. */
+  zonesForLocation: () =>
+    prisma.zone.findMany({ select: { id: true, name: true, city: true, boundary: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }),
+
+  cityByName: (name) => prisma.city.findFirst({ where: { name: { equals: name, mode: 'insensitive' } }, select: { id: true } }),
+
+  /**
+   * The new building and the customer under it, in one transaction. The customer is only taken while it still has
+   * no building — a race with "Add to building" returns null and nothing is created.
+   */
+  createBuildingForCustomer: (customerId, data) =>
+    prisma
+      .$transaction(async (tx) => {
+        const building = await tx.building.create({ data, select: { id: true, buildingName: true, latitude: true, longitude: true } })
+        const { count } = await tx.customer.updateMany({ where: { id: customerId, buildingId: null }, data: { buildingId: building.id, wingId: null } })
+        if (count !== 1) throw new TakenError()
+        return building
+      })
+      .catch((err) => {
+        if (err instanceof TakenError) return null
+        throw err
+      }),
 
   getSyncState: (id) => prisma.complaintSyncState.findUnique({ where: { id } }),
 

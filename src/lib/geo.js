@@ -25,3 +25,23 @@ export function boundingBox(latitude, longitude, radiusMeters) {
     maxLon: longitude + lonDelta,
   }
 }
+
+/**
+ * Is (latitude, longitude) inside a zone boundary — `[{ latitude, longitude }, ...]` (zone.schemas.js)?
+ * Ray casting on plain degrees: fine at city scale, either winding, a repeated closing vertex is harmless.
+ * Anything that is not at least three usable vertices answers false.
+ */
+export function pointInPolygon(latitude, longitude, polygon) {
+  if (!Array.isArray(polygon)) return false
+  const pts = polygon.filter((p) => p && Number.isFinite(p.latitude) && Number.isFinite(p.longitude))
+  if (pts.length < 3 || pts.length !== polygon.length) return false
+  let inside = false
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const yi = pts[i].latitude
+    const xi = pts[i].longitude
+    const yj = pts[j].latitude
+    const xj = pts[j].longitude
+    if (yi > latitude !== yj > latitude && longitude < ((xj - xi) * (latitude - yi)) / (yj - yi) + xi) inside = !inside
+  }
+  return inside
+}
