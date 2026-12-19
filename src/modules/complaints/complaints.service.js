@@ -256,8 +256,7 @@ export function createComplaintsService({
 
   /** Roles that see every zone; everyone else is held to their own zones plus the customer's (security review, 19 Dec). */
   const ALL_ZONES = ['ADMIN', 'SUPERVISOR']
-  const outsideZones = () =>
-    new ApiError(422, 'OUTSIDE_ZONES', 'This spot is outside our zones — ask an admin', { buildings: [] })
+  const outsideZones = () => new ApiError(422, 'OUTSIDE_ZONES', 'This spot is outside our zones — ask an admin')
 
   /** The customer's own zone: its building's, else the zone its Synnefo zone name folds to. */
   function customerZone(zones, customer) {
@@ -269,18 +268,20 @@ export function createComplaintsService({
   /**
    * "Is it one of these?" (spec 2026-12-19 §3b, §5): up to 5 of our buildings within 100 m, nearest first — id, name
    * and distance only. `linkable` = the actor may put the customer under it (PATCH /customers/:id/building checks the
-   * building's read rule); a row that is not linkable keeps its name and distance but not its id. A zone-scoped actor
-   * may only ask about a point inside one of their zones or the customer's (422 otherwise), so the endpoint can't be
-   * walked across the city.
+   * building's read rule). Never blocks: a zone-scoped actor standing inside one of their zones or the customer's
+   * (boundary) also sees the buildings they can't link, by name and distance with `id: null`; anywhere else (outside
+   * every drawn boundary, or a zone with none) only the ones they can link — buildings they already read, so the
+   * endpoint can't be walked across the city to learn others' names.
    */
   async function nearbyBuildings(id, { latitude, longitude }, actor) {
     const c = await locationComplaint(id, actor)
+    let showForeign = true
     if (!ALL_ZONES.includes(actor?.role)) {
       const zones = await repo.zonesForLocation()
       const allowed = new Set(actor?.zoneIds ?? [])
       const own = customerZone(zones, c.customer)
       if (own) allowed.add(own.id)
-      if (!zones.some((z) => allowed.has(z.id) && pointInPolygon(latitude, longitude, z.boundary))) throw outsideZones()
+      showForeign = zones.some((z) => allowed.has(z.id) && pointInPolygon(latitude, longitude, z.boundary))
     }
     const [candidates, canRead] = await Promise.all([
       repo.buildingsInBox(boundingBox(latitude, longitude, NEARBY_RADIUS_M)),
@@ -288,13 +289,11 @@ export function createComplaintsService({
     ])
     const buildings = candidates
       .map((b) => ({ b, distanceMeters: Math.round(haversineMeters(latitude, longitude, b.latitude, b.longitude)) }))
-      .filter((x) => x.distanceMeters <= NEARBY_RADIUS_M)
+      .map((x) => ({ ...x, linkable: Boolean(canRead(x.b)) }))
+      .filter((x) => x.distanceMeters <= NEARBY_RADIUS_M && (showForeign || x.linkable))
       .sort((x, y) => x.distanceMeters - y.distanceMeters || x.b.id.localeCompare(y.b.id))
       .slice(0, NEARBY_MAX)
-      .map(({ b, distanceMeters }) => {
-        const linkable = Boolean(canRead(b))
-        return { id: linkable ? b.id : null, buildingName: b.buildingName, distanceMeters, linkable }
-      })
+      .map(({ b, distanceMeters, linkable }) => ({ id: linkable ? b.id : null, buildingName: b.buildingName, distanceMeters, linkable }))
     return { buildings }
   }
 

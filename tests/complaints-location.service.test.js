@@ -80,10 +80,11 @@ describe('nearby — zone gate and masking', () => {
     { id: 'b2', buildingName: 'Their Tower', latitude: 7.0502, longitude: 62.05, zoneId: 'zq' },
   ]
 
-  it('a technician asking about a point outside their zones and the customer\'s → 422 with an empty list', async () => {
-    const { service } = setup({ buildingsInBox: rows })
-    const err = await service.nearbyBuildings('c1', { latitude: 5.05, longitude: 60.05 }, tech).catch((e) => e)
-    expect(err).toMatchObject({ status: 422, code: 'OUTSIDE_ZONES', details: { buildings: [] } })
+  it('outside their zones and the customer\'s: only the rows they can link — never blocked, nothing foreign', async () => {
+    const far = rows.map((r) => ({ ...r, latitude: r.latitude - 2, longitude: r.longitude - 2 })) // 5.05 / 60.05: zone zx
+    const { service } = setup({ buildingsInBox: far })
+    const { buildings } = await service.nearbyBuildings('c1', { latitude: 5.05, longitude: 60.05 }, tech)
+    expect(buildings).toEqual([{ id: 'b1', buildingName: 'Mine Tower', distanceMeters: 0, linkable: true }])
   })
 
   it('inside their zone: non-linkable rows lose their id, linkable rows are unchanged', async () => {

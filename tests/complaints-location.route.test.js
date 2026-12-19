@@ -169,13 +169,19 @@ describe('GET /complaints/:id/nearby-buildings', () => {
     expect(rows[2]).toEqual({ id: null, buildingName: `${S} Other zone`, distanceMeters: expect.any(Number), linkable: false })
   })
 
-  it('422 (empty list) when the point is outside my zones and the customer\'s; an admin may ask anywhere', async () => {
-    const res = await nearby(k.todayPending.id, { latitude: 6.5, longitude: 61.5 })
-    expect(res.status).toBe(422)
-    expect(res.body.error).toMatchObject({ code: 'OUTSIDE_ZONES', details: { buildings: [] } })
-    const asAdmin = await nearby(k.todayPending.id, { latitude: 6.5, longitude: 61.5 }, ADMIN)
-    expect(asAdmin.status).toBe(200)
-    expect(asAdmin.body.data.buildings).toEqual([])
+  it('outside my zones and the customer\'s: 200 with only the buildings I can link (no foreign rows)', async () => {
+    // zB has no boundary and the spot is outside zA's — a technician still gets an answer, never a 422.
+    const mine = await prisma.building.create({ data: { buildingName: `${S} Out Mine`, formattedAddress: 'x', latitude: 6.5, longitude: 61.5, zoneId: zB.id, createdById: IDS.admin } })
+    const foreign = await prisma.building.create({ data: { buildingName: `${S} Out Foreign`, formattedAddress: 'x', latitude: 6.5003, longitude: 61.5, zoneId: zOut.id, createdById: IDS.admin } })
+    try {
+      const res = await nearby(k.todayPending.id, { latitude: 6.5, longitude: 61.5 })
+      expect(res.status).toBe(200)
+      expect(res.body.data.buildings).toEqual([{ id: mine.id, buildingName: `${S} Out Mine`, distanceMeters: 0, linkable: true }])
+      const asAdmin = await nearby(k.todayPending.id, { latitude: 6.5, longitude: 61.5 }, ADMIN)
+      expect(asAdmin.body.data.buildings.map((b) => b.id)).toEqual([mine.id, foreign.id])
+    } finally {
+      await prisma.building.deleteMany({ where: { id: { in: [mine.id, foreign.id] } } })
+    }
   })
 
   it('at most 5', async () => {
