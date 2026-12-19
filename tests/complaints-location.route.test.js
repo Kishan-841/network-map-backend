@@ -162,11 +162,20 @@ describe('GET /complaints/:id/nearby-buildings', () => {
     const res = await nearby(k.todayPending.id, { latitude: 5.05, longitude: 60.05 })
     expect(res.status).toBe(200)
     const rows = res.body.data.buildings
-    expect(rows.map((b) => b.id)).toEqual([bLinked.id, bNear.id, bOther.id]) // not bFar (~222 m)
+    expect(rows.map((b) => b.id)).toEqual([bLinked.id, bNear.id, null]) // bOther masked; not bFar (~222 m)
     expect(rows[0]).toEqual({ id: bLinked.id, buildingName: `${S} Linked`, distanceMeters: 0, linkable: true })
     expect(rows[1].distanceMeters).toBeGreaterThan(25)
     expect(rows[1].distanceMeters).toBeLessThan(40)
-    expect(rows[2]).toMatchObject({ buildingName: `${S} Other zone`, linkable: false })
+    expect(rows[2]).toEqual({ id: null, buildingName: `${S} Other zone`, distanceMeters: expect.any(Number), linkable: false })
+  })
+
+  it('422 (empty list) when the point is outside my zones and the customer\'s; an admin may ask anywhere', async () => {
+    const res = await nearby(k.todayPending.id, { latitude: 6.5, longitude: 61.5 })
+    expect(res.status).toBe(422)
+    expect(res.body.error).toMatchObject({ code: 'OUTSIDE_ZONES', details: { buildings: [] } })
+    const asAdmin = await nearby(k.todayPending.id, { latitude: 6.5, longitude: 61.5 }, ADMIN)
+    expect(asAdmin.status).toBe(200)
+    expect(asAdmin.body.data.buildings).toEqual([])
   })
 
   it('at most 5', async () => {
@@ -257,7 +266,24 @@ describe('POST /complaints/:id/building', () => {
     expect((await post(k.oldPending.id, { buildingName: 'Twice', latitude: 5.06, longitude: 60.06 })).status).toBe(409)
   })
 
+  it("a technician's spot inside a zone that is neither theirs nor the customer's lands in the customer's zone", async () => {
+    const zX = await prisma.zone.create({ data: { name: `${S}-zx`, city: 'Nowhere', boundary: [
+      { latitude: 6.0, longitude: 61.0 }, { latitude: 6.0, longitude: 61.1 }, { latitude: 6.1, longitude: 61.1 }, { latitude: 6.1, longitude: 61.0 },
+    ] } })
+    try {
+      const res = await post(k.oldWaiting.id, { buildingName: 'Bala House', latitude: 6.05, longitude: 61.05 })
+      expect(res.status).toBe(201)
+      const row = await prisma.building.findUnique({ where: { id: res.body.data.building.id } })
+      expect(row.zoneId).toBe(zB.id)
+      expect(await prisma.building.count({ where: { zoneId: zX.id } })).toBe(0)
+    } finally {
+      await prisma.building.deleteMany({ where: { zoneId: zX.id } })
+      await prisma.zone.delete({ where: { id: zX.id } })
+    }
+  })
+
   it("falls back to the customer's own zone when no boundary holds the spot", async () => {
+    await prisma.customer.update({ where: { id: cB.id }, data: { buildingId: null } })
     const res = await post(k.oldWaiting.id, { buildingName: 'Bala House', latitude: 6.5, longitude: 61.5 })
     expect(res.status).toBe(201)
     const row = await prisma.building.findUnique({ where: { id: res.body.data.building.id } })

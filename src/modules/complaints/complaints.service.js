@@ -254,14 +254,34 @@ export function createComplaintsService({
   const NEARBY_RADIUS_M = 100
   const NEARBY_MAX = 5
 
+  /** Roles that see every zone; everyone else is held to their own zones plus the customer's (security review, 19 Dec). */
+  const ALL_ZONES = ['ADMIN', 'SUPERVISOR']
+  const outsideZones = () =>
+    new ApiError(422, 'OUTSIDE_ZONES', 'This spot is outside our zones — ask an admin', { buildings: [] })
+
+  /** The customer's own zone: its building's, else the zone its Synnefo zone name folds to. */
+  function customerZone(zones, customer) {
+    if (customer.building?.zoneId) return zones.find((z) => z.id === customer.building.zoneId) ?? null
+    const fold = foldBuildingName(customer.networkZone)
+    return fold ? (zones.find((z) => foldBuildingName(z.name) === fold) ?? null) : null
+  }
+
   /**
-   * "Is it one of these?" (spec 2026-12-19 §3b, §5): up to 5 of our buildings within 100 m, nearest first. Only id, name
-   * and distance — and by design regardless of the actor's building read rule, so a technician can spot an existing
-   * building instead of adding a duplicate. `linkable` = the actor may put the customer under it
-   * (PATCH /customers/:id/building checks the building's read rule).
+   * "Is it one of these?" (spec 2026-12-19 §3b, §5): up to 5 of our buildings within 100 m, nearest first — id, name
+   * and distance only. `linkable` = the actor may put the customer under it (PATCH /customers/:id/building checks the
+   * building's read rule); a row that is not linkable keeps its name and distance but not its id. A zone-scoped actor
+   * may only ask about a point inside one of their zones or the customer's (422 otherwise), so the endpoint can't be
+   * walked across the city.
    */
   async function nearbyBuildings(id, { latitude, longitude }, actor) {
-    await locationComplaint(id, actor)
+    const c = await locationComplaint(id, actor)
+    if (!ALL_ZONES.includes(actor?.role)) {
+      const zones = await repo.zonesForLocation()
+      const allowed = new Set(actor?.zoneIds ?? [])
+      const own = customerZone(zones, c.customer)
+      if (own) allowed.add(own.id)
+      if (!zones.some((z) => allowed.has(z.id) && pointInPolygon(latitude, longitude, z.boundary))) throw outsideZones()
+    }
     const [candidates, canRead] = await Promise.all([
       repo.buildingsInBox(boundingBox(latitude, longitude, NEARBY_RADIUS_M)),
       buildingService.readScope(actor),
@@ -271,23 +291,26 @@ export function createComplaintsService({
       .filter((x) => x.distanceMeters <= NEARBY_RADIUS_M)
       .sort((x, y) => x.distanceMeters - y.distanceMeters || x.b.id.localeCompare(y.b.id))
       .slice(0, NEARBY_MAX)
-      .map(({ b, distanceMeters }) => ({ id: b.id, buildingName: b.buildingName, distanceMeters, linkable: Boolean(canRead(b)) }))
+      .map(({ b, distanceMeters }) => {
+        const linkable = Boolean(canRead(b))
+        return { id: linkable ? b.id : null, buildingName: b.buildingName, distanceMeters, linkable }
+      })
     return { buildings }
   }
 
   /**
-   * The zone for a new building (spec 2026-12-19 §4): the zone whose boundary holds the spot (the customer's own zone
-   * first, then the actor's, when boundaries overlap); else the customer's Synnefo zone; else null.
+   * The zone for a new building (spec 2026-12-19 §4): the containing zone that is the customer's; else a containing
+   * zone of the actor's; else the customer's own zone. ADMIN / SUPERVISOR may also land in any other containing zone
+   * (before the customer's). Null = 422.
    */
   function zoneFor(zones, { latitude, longitude }, customer, actor) {
-    const customerFold = foldBuildingName(customer.networkZone)
-    const own = customerFold ? zones.find((z) => foldBuildingName(z.name) === customerFold) : null
+    const own = customerZone(zones, customer)
     const containing = zones.filter((z) => pointInPolygon(latitude, longitude, z.boundary))
     const mine = new Set(actor?.zoneIds ?? [])
     return (
       containing.find((z) => z.id === own?.id) ??
       containing.find((z) => mine.has(z.id)) ??
-      containing[0] ??
+      (ALL_ZONES.includes(actor?.role) ? containing[0] : null) ??
       own ??
       null
     )
@@ -298,7 +321,7 @@ export function createComplaintsService({
     const c = await locationComplaint(id, actor)
     if (c.customer.buildingId) throw ApiError.conflict('This customer is already under a building')
     const zone = zoneFor(await repo.zonesForLocation(), { latitude, longitude }, c.customer, actor)
-    if (!zone) throw new ApiError(422, 'OUTSIDE_ZONES', 'This spot is outside our zones — ask an admin')
+    if (!zone) throw outsideZones()
     const city = zone.city ? await repo.cityByName(zone.city.trim()) : null
     const formattedAddress =
       [c.address, c.customer.address, c.buildingText].map((v) => v?.trim()).find(Boolean) ?? `Added from complaint ${c.externalNo}`

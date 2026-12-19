@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { requireAuth, requireRole } from '../../middleware/auth.js'
 import { validateBody, validateQuery } from '../../middleware/validate.js'
 import { audit } from '../system-logs/audit.js'
+import { feasibilityLimiter } from '../../middleware/rate-limit.js'
 import { createBuildingSchema, listQuerySchema, nearbyQuerySchema } from './complaints.schemas.js'
 import { complaintsController } from './complaints.controller.js'
 
@@ -27,7 +28,8 @@ complaintRoutes.get('/:id', complaintsController.get)
 
 // Fetch location (spec 2026-12-19 §3–5). No role list: whoever can read the complaint may (the scope inside the service
 // answers 404 otherwise); READ_ONLY never gets here for the write (src/lib/read-only.js refuses non-GETs).
-complaintRoutes.get('/:id/nearby-buildings', validateQuery(nearbyQuerySchema), complaintsController.nearbyBuildings)
+// Rate-limited like the partner building search (feasibilityLimiter: 60 / 15 min per IP) — it names buildings.
+complaintRoutes.get('/:id/nearby-buildings', feasibilityLimiter, validateQuery(nearbyQuerySchema), complaintsController.nearbyBuildings)
 
 complaintRoutes.post(
   '/:id/building',
