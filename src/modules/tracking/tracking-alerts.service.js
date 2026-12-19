@@ -5,8 +5,8 @@ import { alertPlan, alertText, silenceOf } from '../../lib/tracking-alerts.js'
 import { TRACKED_ROLES } from './tracking.service.js'
 
 /**
- * GPS-off / silent-person notifications (owner, 30 Nov 2026; sales executives 18 Dec). Every 5 minutes:
- * each technician or sales executive with an open day and no location for 30 minutes is "silent"; they
+ * GPS-off / silent-person notifications (owner, 30 Nov 2026; sales executives 18 Dec; team leaders and
+ * area heads 19 Dec, who are told themselves but no leader is). Every 5 minutes: each tracked person with an open day and no location for 30 minutes is "silent"; they
  * are told (every 30 min, at most 3 times) and their leader once — a technician's area head, a sales
  * executive's team leader. TrackingAlert remembers what was sent per silence.
  */
@@ -14,7 +14,7 @@ export const CHANNEL = 'alerts'
 const IST_MS = (5 * 60 + 30) * 60_000
 
 /**
- * Tracked people (technicians, sales executives) whose day is open today, with their latest point.
+ * Tracked people (technicians, sales executives, team leaders, area heads) whose day is open today, with their latest point.
  * `roles` narrows it: the web Today page asks for technicians only.
  */
 export async function openTrackedDays(now, where = {}, roles = TRACKED_ROLES) {
@@ -35,8 +35,15 @@ export async function openTrackedDays(now, where = {}, roles = TRACKED_ROLES) {
 /** Technicians only — the web Today page (admins, area heads) is about technician field work. */
 export const openTechnicianDays = (now, where = {}) => openTrackedDays(now, where, ['TECHNICIAN'])
 
-/** Who is told once about a silent person: a technician's area head, a sales executive's team leader. */
-const leaderOf = (user) => (user.role === 'SALES_EXECUTIVE' ? user.teamLeaderId : user.managerId)
+/**
+ * Who is told once about a silent person: a technician's area head, a sales executive's team leader.
+ * A silent team leader or area head: nobody (addendum 19 Dec) — only they get their reminders.
+ */
+const leaderOf = (user) => {
+  if (user.role === 'TECHNICIAN') return user.managerId
+  if (user.role === 'SALES_EXECUTIVE') return user.teamLeaderId
+  return null
+}
 
 /** Silent technicians in a scope ({} = all; { managerId } = one area head's). For the Today page. */
 export async function silentTechnicians(now, where = {}) {

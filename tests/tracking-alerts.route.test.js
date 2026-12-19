@@ -145,3 +145,39 @@ describe('a silent sales executive', () => {
     expect(JSON.stringify(sent).toLowerCase()).not.toContain('technician')
   })
 })
+
+describe('a silent team leader or area head (addendum 19 Dec)', () => {
+  const sent = []
+  const push = { send: async (msgs) => (sent.push(...msgs), msgs.map(() => ({ status: 'ok' }))) }
+  const at = (now) => createTrackingAlerts({ push, now: () => now })
+  const about = (id) => sent.filter((m) => m.data.userId === id)
+
+  beforeAll(async () => {
+    await prisma.staffPushToken.deleteMany({ where: { token: { startsWith: `ExponentPushToken[${S}` } } })
+    for (const [who, n] of [[IDS.head, 'h2'], [IDS.tech, 't2'], [IDS.tl, 'tl2'], [IDS.sm, 'sm2'], [IDS.se, 'se2']]) {
+      await prisma.staffPushToken.create({ data: { userId: who, token: tok(n), platform: 'android' } })
+    }
+    for (const who of [IDS.tl, IDS.head]) {
+      await prisma.attendanceDay.create({ data: { userId: who, date: new Date('2026-11-30'), startedAt: T(9, 40) } })
+      await prisma.locationPoint.create({ data: { userId: who, at: T(11, 0), latitude: 18.5, longitude: 73.8 } })
+    }
+  })
+
+  it('only they are told — never their sales manager, never anyone for an area head', async () => {
+    const r = await at(T(11, 35)).run({ only: [IDS.tl, IDS.head] })
+    expect(r).toEqual({ checked: 2, alerted: 2 })
+    expect(about(IDS.tl).map((m) => m.to)).toEqual([tok('tl2')])
+    expect(about(IDS.head).map((m) => m.to)).toEqual([tok('h2')])
+    expect(about(IDS.tl)[0].title).toBe('Your location isn’t reaching Gazon')
+  })
+  it('they are reminded up to three times; still nobody else', async () => {
+    await at(T(12, 6)).run({ only: [IDS.tl, IDS.head] })
+    await at(T(12, 37)).run({ only: [IDS.tl, IDS.head] })
+    await at(T(13, 8)).run({ only: [IDS.tl, IDS.head] })
+    expect(about(IDS.tl).map((m) => m.to)).toEqual([tok('tl2'), tok('tl2'), tok('tl2')])
+    expect(about(IDS.head).map((m) => m.to)).toEqual([tok('h2'), tok('h2'), tok('h2')])
+  })
+  it("the web Today page's silent list still leaves area heads out", async () => {
+    expect(await silentTechnicians(T(11, 35), { id: { in: [IDS.head, IDS.tl] } })).toEqual([])
+  })
+})
