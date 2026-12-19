@@ -10,10 +10,11 @@ import { SynnefoLayoutError, SynnefoLoginError, SynnefoRequestError } from '../.
  *    17,058 Active). The grid's `plan_expiry` filter answered HTTP 500 for a `YYYY-MM` value, so the 150-day window is
  *    applied here, from each row's Expiry Date.
  * 2. Upsert by username: a new lead only when its expiry is in the window; a stored lead gets Synnefo's fields refreshed
- *    whatever its expiry (a blank cell never erases). Owner / status / note are NEVER written here.
+ *    whatever its expiry (a blank cell never erases). Owner / status / note are never written here, except step 4.
  * 3. A stored, not-yet-renewed lead missing from the read whose username is in our Customer table (which holds only
  *    Synnefo Active customers) is RENEWED. A moving read (total changed, rows slid) or more than `maxRenewed` at once
  *    marks nobody — like the all-customers pull, a short/moving read writes but never mass-changes.
+ * 4. A RENEWED lead seen non-Active again with a later in-window expiry starts fresh: call fields cleared, RELAPSED event.
  *
  * One run at a time. `scope` limits which stored leads a run manages (tests; production: all). Counts only in logs.
  */
@@ -24,6 +25,10 @@ const CHUNK = 1000
 class StopRun extends Error {}
 
 const sameValue = (a, b) => (a instanceof Date || b instanceof Date ? a?.getTime?.() === b?.getTime?.() : (a ?? null) === (b ?? null))
+/** A new lapse after a renewal: the previous cycle's call fields, cleared. */
+const FRESH = {
+  renewedAt: null, ownerId: null, claimedAt: null, callStatus: null, callbackAt: null, note: null, statusUpdatedAt: null, statusUpdatedById: null,
+}
 const SYNC_FIELDS = ['name', 'mobile', 'address', 'zoneName', 'zoneId', 'buildingText', 'planName', 'planExpiresAt', 'synnefoStatus']
 
 function chunks(list, size = CHUNK) {
@@ -95,7 +100,7 @@ export function createRenewalSync({
     const at = now()
     const summary = {
       status: 'RUNNING', startedAt: at, finishedAt: null, error: null,
-      read: 0, inWindow: 0, created: 0, updated: 0, renewed: 0, renewedSkipped: null,
+      read: 0, inWindow: 0, created: 0, updated: 0, renewed: 0, relapsed: 0, renewedSkipped: null,
     }
     try {
       const { rows, moved: movedRead } = await readAll(startedAt)
@@ -133,18 +138,23 @@ export function createRenewalSync({
           if (v == null || v === '') continue // a blank cell never erases
           if (!sameValue(old[k], v)) data[k] = v
         }
-        // Renewed once, lapsed again since (a later expiry, inside the window): back on the list.
-        if (old.renewedAt && fields.planExpiresAt && inWindow(fields.planExpiresAt, at) && fields.planExpiresAt > old.planExpiresAt) {
-          data.renewedAt = null
-        }
-        if (Object.keys(data).length) updates.push({ id: old.id, data })
+        // Renewed once, lapsed again since (a later expiry, inside the window): a new lapse starts fresh — the last
+        // cycle's caller and status are cleared (its events stay) and a RELAPSED event marks the restart.
+        const relapsed = Boolean(old.renewedAt && fields.planExpiresAt && inWindow(fields.planExpiresAt, at) && fields.planExpiresAt > old.planExpiresAt)
+        if (relapsed) Object.assign(data, FRESH)
+        if (Object.keys(data).length) updates.push({ id: old.id, data, relapsed })
       }
       for (const part of chunks(creates)) {
         summary.created += (await prisma.renewalLead.createMany({ data: part, skipDuplicates: true })).count
       }
       for (const part of chunks(updates, 100)) {
-        await prisma.$transaction(part.map((u) => prisma.renewalLead.update({ where: { id: u.id }, data: { ...u.data, lastSyncedAt: at } })))
+        const relapses = part.filter((u) => u.relapsed).map((u) => ({ leadId: u.id, kind: 'RELAPSED', at }))
+        await prisma.$transaction([
+          ...part.map((u) => prisma.renewalLead.update({ where: { id: u.id }, data: { ...u.data, lastSyncedAt: at } })),
+          ...(relapses.length ? [prisma.renewalLeadEvent.createMany({ data: relapses })] : []),
+        ])
         summary.updated += part.length
+        summary.relapsed += relapses.length
       }
       for (const part of chunks(seenIds)) {
         await prisma.renewalLead.updateMany({ where: { id: { in: part } }, data: { lastSyncedAt: at } })

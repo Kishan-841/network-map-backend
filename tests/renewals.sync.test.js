@@ -102,13 +102,34 @@ describe('renewal sync', () => {
     expect((await sync(fakeClient([grid('stale')])).runOnce()).renewed).toBe(0)
   })
 
-  it('a renewed lead seen lapsed again with a later expiry is listed again', async () => {
+  it('a renewed lead seen lapsed again with a later expiry starts fresh (RELAPSED, events kept)', async () => {
+    const l = await prisma.renewalLead.create({
+      data: {
+        ...base(), username: `${S}-a`, name: 'A', planExpiresAt: new Date(NOW.getTime() - 120 * DAY), synnefoStatus: 'Active',
+        renewedAt: new Date(NOW.getTime() - 100 * DAY), ownerId: `${S}-tech`, claimedAt: new Date(NOW.getTime() - 130 * DAY),
+        callStatus: 'CALL_LATER', callbackAt: new Date(NOW.getTime() + DAY), note: 'old cycle',
+        statusUpdatedAt: new Date(NOW.getTime() - 125 * DAY), statusUpdatedById: `${S}-tech`,
+      },
+    })
+    await prisma.renewalLeadEvent.create({ data: { leadId: l.id, kind: 'RENEWED', at: new Date(NOW.getTime() - 100 * DAY) } })
+    await sync(fakeClient([grid('a')])).runOnce()
+    const [a] = await leads()
+    expect(a).toMatchObject({
+      renewedAt: null, ownerId: null, claimedAt: null, callStatus: null, callbackAt: null, note: null,
+      statusUpdatedAt: null, statusUpdatedById: null, synnefoStatus: 'Deactive',
+    })
+    const ev = await prisma.renewalLeadEvent.findMany({ where: { leadId: l.id }, orderBy: { at: 'asc' } })
+    expect(ev.map((e) => e.kind)).toEqual(['RENEWED', 'RELAPSED'])
+  })
+
+  it('a never-renewed lead keeps its call fields when its expiry moves', async () => {
     await prisma.renewalLead.create({
-      data: { ...base(), username: `${S}-a`, name: 'A', planExpiresAt: new Date(NOW.getTime() - 120 * DAY), synnefoStatus: 'Active', renewedAt: new Date(NOW.getTime() - 100 * DAY) },
+      data: { ...base(), username: `${S}-a`, name: 'A', planExpiresAt: new Date(NOW.getTime() - 40 * DAY), ownerId: `${S}-tech`, callStatus: 'NOT_REACHABLE', note: 'keep' },
     })
     await sync(fakeClient([grid('a')])).runOnce()
     const [a] = await leads()
-    expect(a.renewedAt).toBeNull()
+    expect(a).toMatchObject({ ownerId: `${S}-tech`, callStatus: 'NOT_REACHABLE', note: 'keep', renewedAt: null })
+    expect(await prisma.renewalLeadEvent.count({ where: { leadId: a.id } })).toBe(0)
   })
 
   it('a moving read still writes but marks nobody renewed', async () => {

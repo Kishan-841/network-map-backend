@@ -4,7 +4,7 @@
 CREATE TYPE "RenewalCallStatus" AS ENUM ('NOT_REACHABLE', 'CALL_LATER', 'NOT_RENEWING', 'READY_TO_RENEW');
 
 -- CreateEnum
-CREATE TYPE "RenewalLeadEventKind" AS ENUM ('CLAIMED', 'STATUS', 'RELEASED', 'RENEWED');
+CREATE TYPE "RenewalLeadEventKind" AS ENUM ('CLAIMED', 'STATUS', 'RELEASED', 'RENEWED', 'RELAPSED');
 
 -- CreateTable
 CREATE TABLE "RenewalLead" (

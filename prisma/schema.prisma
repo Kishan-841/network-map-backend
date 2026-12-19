@@ -2171,6 +2171,7 @@ enum RenewalLeadEventKind {
   STATUS
   RELEASED
   RENEWED
+  RELAPSED
 }
 
 model RenewalLead {
