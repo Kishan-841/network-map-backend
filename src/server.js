@@ -9,6 +9,7 @@ import { getSynnefoClient } from './lib/synnefo/client.js'
 import { syncQueue } from './modules/customer-sync/customer-sync.runtime.js'
 import { customerSyncService } from './modules/customer-sync/customer-sync.service.js'
 import { createNightlySchedule } from './modules/customer-sync/customer-sync.schedule.js'
+import { getRenewalSync } from './modules/renewals/renewal-sync.runtime.js'
 import { createRecentActivations } from './modules/customer-sync/run-recent-activations.js'
 import { createActivationSync } from './modules/sales-dashboard/activation-sync.js'
 import { setActivationSync } from './modules/sales-dashboard/activation-sync.runtime.js'
@@ -54,6 +55,20 @@ if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test') {
     nightlyPull.start()
   }
   console.log(`Synnefo customer pull: on${nightlyPull ? ' (nightly 03:00 IST)' : ' (Fetch now only — CUSTOMER_SYNC=off)'}`)
+}
+
+// Renewal calls (spec 2026-12-19-renewal-calls-design): non-Active customers whose plan expired in the last 150 days,
+// nightly at 04:30 IST (after the 03:00 customer pull, whose Active list tells who renewed); ADMIN "Sync now" any time.
+// RENEWAL_SYNC=off or CUSTOMER_SYNC=off disables the nightly run.
+let nightlyRenewals = null
+if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test' && process.env.RENEWAL_SYNC !== 'off' && process.env.CUSTOMER_SYNC !== 'off') {
+  nightlyRenewals = createNightlySchedule({
+    startRun: async () => getRenewalSync().start(),
+    at: { hour: 23, minute: 0 },
+    label: 'Nightly renewal-leads sync',
+  })
+  nightlyRenewals.start()
+  console.log('Renewal leads from Synnefo: on (nightly 04:30 IST)')
 }
 
 // Complaints from Synnefo: poll the change feed every minute (one ~2 s page),
@@ -150,6 +165,7 @@ async function shutdown(signal) {
   networkAlertsSync?.stop()
   if (selfieTimer) clearInterval(selfieTimer)
   nightlyPull?.stop()
+  nightlyRenewals?.stop()
   if (syncStarted) syncQueue.stop()
   server.close(async () => {
     await prisma.$disconnect()
