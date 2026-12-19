@@ -2,9 +2,9 @@
 const HOUR_UTC = 21
 const MINUTE_UTC = 30
 
-/** The next 21:30 UTC strictly after `now`. */
-export function nextRunAt(now = new Date()) {
-  const at = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), HOUR_UTC, MINUTE_UTC))
+/** The next 21:30 UTC (or `hour`:`minute` UTC) strictly after `now`. */
+export function nextRunAt(now = new Date(), { hour = HOUR_UTC, minute = MINUTE_UTC } = {}) {
+  const at = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hour, minute))
   if (at.getTime() <= now.getTime()) at.setUTCDate(at.getUTCDate() + 1)
   return at
 }
@@ -13,19 +13,21 @@ export function nextRunAt(now = new Date()) {
  * Queues the whole-Synnefo pull every night. One timer at a time; a failing start is logged and the next night still
  * scheduled. `startRun` is the service's `start(null)`.
  */
-export function createNightlySchedule({ startRun, now = () => new Date(), setTimer = setTimeout, clearTimer = clearTimeout, log = console }) {
+export function createNightlySchedule({
+  startRun, now = () => new Date(), setTimer = setTimeout, clearTimer = clearTimeout, log = console, at, label = 'Nightly Synnefo customer pull',
+}) {
   let timer = null
   let stopped = false
   function arm() {
     if (stopped) return
     const current = now()
-    timer = setTimer(fire, nextRunAt(current).getTime() - current.getTime())
+    timer = setTimer(fire, nextRunAt(current, at).getTime() - current.getTime())
   }
   async function fire() {
     try {
       await startRun()
     } catch (err) {
-      log.error?.('Nightly Synnefo customer pull could not start:', err?.message)
+      log.error?.(`${label} could not start:`, err?.message)
     }
     arm()
   }

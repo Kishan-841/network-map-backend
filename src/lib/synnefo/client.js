@@ -256,10 +256,11 @@ export function createSynnefoClient({
     if (!jar.size || !gridUrl) return establish()
   }
 
-  function pageUrl(zoneName, page, { status = '' } = {}) {
+  function pageUrl(zoneName, page, { status = '', planExpiry = '' } = {}) {
     const url = new URL(gridUrl, `${base}/`)
     for (const f of FILTERS) {
-      url.searchParams.append(`Userdetails[${f}]`, f === 'zone' ? zoneName : f === 'status' ? status : '')
+      const v = f === 'zone' ? zoneName : f === 'status' ? status : f === 'plan_expiry' ? planExpiry : ''
+      url.searchParams.append(`Userdetails[${f}]`, v)
     }
     url.searchParams.append('Userdetails_sort', 'user')
     url.searchParams.append('Userdetails_page', String(page))
@@ -294,6 +295,28 @@ export function createSynnefoClient({
     await ensureReady()
     const seen = epoch
     const url = () => pageUrl('', page, { status: ACTIVE_STATUS })
+    let html = await request(url())
+    if (isLoginPage(html)) {
+      if (epoch === seen) await establish()
+      else await ensureReady()
+      html = await request(url())
+      if (isLoginPage(html)) throw new SynnefoLoginError()
+    }
+    return parseGrid(html)
+  }
+
+  /**
+   * One page of the customer grid, all zones, for ONE status code (renewal calls, spec 2026-12-19). Only a numeric status
+   * code and an optional `YYYY-MM` / `YYYY-MM-DD` expiry prefix go into the URL; anything else is a programming error.
+   */
+  async function fetchStatusPage({ page, status, planExpiry = '' } = {}) {
+    if (!/^\d{1,2}$/.test(String(status ?? ''))) throw new TypeError('Bad status code')
+    if (planExpiry !== '' && !/^\d{4}-\d{2}(-\d{2})?$/.test(planExpiry)) throw new TypeError('Bad expiry filter')
+    if (!Number.isInteger(page) || page < 1) throw new TypeError('Bad page')
+    if (!enabled) throw new SynnefoRequestError()
+    await ensureReady()
+    const seen = epoch
+    const url = () => pageUrl('', page, { status: String(status), planExpiry })
     let html = await request(url())
     if (isLoginPage(html)) {
       if (epoch === seen) await establish()
@@ -558,7 +581,7 @@ const MAX_SUMMARY_PAGES = 20
     })
   }
 
-  return { enabled, fetchZonePage, fetchActivePage, fetchComplaintPage, fetchComplaintRemarks, fetchEnquiryPage, fetchActivationDetails, reset }
+  return { enabled, fetchZonePage, fetchActivePage, fetchStatusPage, fetchComplaintPage, fetchComplaintRemarks, fetchEnquiryPage, fetchActivationDetails, reset }
 }
 
 // One client for the process (it holds the session). Under NODE_ENV=test it is

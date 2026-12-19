@@ -1,4 +1,5 @@
 import { enquiryRoutes } from './modules/enquiries/enquiries.routes.js'
+import { renewalRoutes } from './modules/renewals/renewals.routes.js'
 import { activationRoutes } from './modules/activations/activations.routes.js'
 import { salesDashboardRoutes, technicianDashboardRoutes } from './modules/sales-dashboard/sales-dashboard.routes.js'
 import { networkAlertRoutes } from './modules/network-alerts/network-alerts.routes.js'
@@ -102,6 +103,7 @@ export function createApp() {
 
   app.use('/api/v1/auth', authRoutes)
   app.use('/api/v1/enquiries', enquiryRoutes)
+  app.use('/api/v1/renewals', renewalRoutes)
   app.use('/api/v1/activations', activationRoutes)
   app.use('/api/v1/sales-dashboard', salesDashboardRoutes)
   app.use('/api/v1/technician-dashboard', technicianDashboardRoutes)
