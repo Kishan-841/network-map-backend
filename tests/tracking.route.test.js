@@ -51,11 +51,17 @@ const P = [
 ]
 
 describe('POST /tracking/points', () => {
-  it('technicians and sales executives only', async () => {
-    expect((await post(IDS.head, { points: P })).status).toBe(403)
-    expect((await post(IDS.tl, { points: P })).status).toBe(403)
+  it('technicians, sales executives, team leaders and area heads only', async () => {
     expect((await post(IDS.sm, { points: P })).status).toBe(403)
     expect((await post(IDS.admin, { points: P })).status).toBe(403)
+  })
+  it('a team leader and an area head send their own location (addendum 19 Dec)', async () => {
+    for (const who of [IDS.tl, IDS.head]) {
+      const r = await post(who, { points: P })
+      expect(r.status).toBe(201)
+      expect(r.body.data.saved).toBe(4)
+      expect((await prisma.trackingDay.findUnique({ where: { userId_day: { userId: who, day: istDay(P[0].at) } } })).pointCount).toBe(4)
+    }
   })
   it('a sales executive sends their location like a technician', async () => {
     const r = await post(IDS.se, { points: P })
@@ -111,12 +117,11 @@ describe('reading it back', () => {
     expect(r.body.data.rows[0].today.distanceMeters).toBeGreaterThan(1000)
     expect((await get(IDS.head2, '/team')).body.data.rows.map((x) => x.user.id)).toEqual([IDS.tech2])
   })
-  it('admin sees every technician and sales executive, never leaders; technicians and sales executives have no team', async () => {
+  it('admin sees every technician, sales executive, team leader and area head, never sales managers; technicians and sales executives have no team', async () => {
     const ids = (await get(IDS.admin, '/team')).body.data.rows.map((x) => x.user.id)
-    expect(ids).toEqual(expect.arrayContaining([IDS.tech, IDS.tech2, IDS.techLone, IDS.se, IDS.se2, IDS.seLone]))
-    expect(ids).not.toContain(IDS.tl)
-    expect(ids).not.toContain(IDS.head)
+    expect(ids).toEqual(expect.arrayContaining([IDS.tech, IDS.tech2, IDS.techLone, IDS.se, IDS.se2, IDS.seLone, IDS.tl, IDS.tl2, IDS.head, IDS.head2]))
     expect(ids).not.toContain(IDS.sm)
+    expect(ids).not.toContain(IDS.admin)
     expect((await get(IDS.se, '/team')).status).toBe(403)
     expect((await get(IDS.tech, '/team')).status).toBe(403)
   })
@@ -140,6 +145,36 @@ describe('reading it back', () => {
     expect(row(IDS.seLone).team).toBeNull()
     const head = (await get(IDS.head, '/team')).body.data.rows
     expect(head[0].team).toEqual({ id: IDS.head, name: IDS.head, kind: 'AREA_HEAD' })
+  })
+  it("a leader's own row (admin's view): their own team — TL as TEAM_LEADER, area head as AREA_HEAD", async () => {
+    const rows = (await get(IDS.admin, '/team')).body.data.rows
+    const row = (id) => rows.find((x) => x.user.id === id)
+    expect(row(IDS.tl).user).toEqual({ id: IDS.tl, name: IDS.tl, role: 'TEAM_LEADER' })
+    expect(row(IDS.tl).team).toEqual({ id: IDS.tl, name: IDS.tl, kind: 'TEAM_LEADER' })
+    expect(row(IDS.tl).last).toMatchObject({ latitude: 18.51 })
+    expect(row(IDS.head).user).toEqual({ id: IDS.head, name: IDS.head, role: 'AREA_HEAD' })
+    expect(row(IDS.head).team).toEqual({ id: IDS.head, name: IDS.head, kind: 'AREA_HEAD' })
+    expect(row(IDS.head2).team).toEqual({ id: IDS.head2, name: IDS.head2, kind: 'AREA_HEAD' })
+  })
+  it('leaders keep their team and never see themselves or another leader in it', async () => {
+    expect((await get(IDS.head, '/team')).body.data.rows.map((x) => x.user.id)).toEqual([IDS.tech])
+    expect((await get(IDS.tl, '/team')).body.data.rows.map((x) => x.user.id)).toEqual([IDS.se])
+    // A sales manager still follows their sales executives only, not team leaders.
+    expect((await get(IDS.sm, '/team')).body.data.rows.map((x) => x.user.id)).toEqual([IDS.se])
+  })
+  it("a leader's day: their own and the admin's; nobody else's", async () => {
+    const date = istDay(P[0].at)
+    for (const [leader, others] of [
+      [IDS.tl, [IDS.tl2, IDS.sm, IDS.se, IDS.head, IDS.tech]],
+      [IDS.head, [IDS.head2, IDS.tl, IDS.tech, IDS.sm]],
+    ]) {
+      const q = `/day?userId=${leader}&date=${date}`
+      const own = await get(leader, q)
+      expect(own.status).toBe(200)
+      expect(own.body.data.places).toHaveLength(2)
+      expect((await get(IDS.admin, q)).status).toBe(200)
+      for (const who of others) expect((await get(who, q)).status).toBe(404)
+    }
   })
   it("a sales executive's day: their own, their team leader's and manager's, the admin's; never another team's", async () => {
     const date = istDay(P[0].at)
