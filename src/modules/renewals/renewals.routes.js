@@ -4,7 +4,7 @@ import { requireAuth, requireRole } from '../../middleware/auth.js'
 import { validateBody, validateQuery } from '../../middleware/validate.js'
 import { ApiError } from '../../lib/api-error.js'
 import { audit } from '../system-logs/audit.js'
-import { CALL_STATUSES, RENEWAL_ROLES, VIEWS, renewalsService as service } from './renewals.service.js'
+import { CALL_STATUSES, RENEWAL_ROLES, REPORT_MAX_DAYS, VIEWS, dayCount, istDayOf, renewalsService as service } from './renewals.service.js'
 import { getRenewalSync } from './renewal-sync.runtime.js'
 
 /**
@@ -38,6 +38,26 @@ renewalRoutes.get(
     pageSize: int(1, 100),
   })),
   wrap((req) => service.list(req.user, { ...req.validatedQuery, view: req.validatedQuery.view ?? 'todo', page: req.validatedQuery.page ?? 1, pageSize: req.validatedQuery.pageSize ?? 30 })),
+)
+
+// A calendar date 'YYYY-MM-DD' that really exists (no 30 Feb).
+const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD').refine((s) => {
+  const t = Date.parse(`${s}T00:00:00Z`)
+  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === s
+}, 'Invalid date').optional()
+
+// Calls per person and IST day (spec 2026-12-21-deactivation-calls-report-design). Before '/:id'.
+renewalRoutes.get(
+  '/calls-report',
+  validateQuery(z.object({ from: ymd, to: ymd, userId: z.string().trim().min(1).max(60).optional() })),
+  wrap((req) => {
+    const { from: f, to: t, userId } = req.validatedQuery
+    const to = t ?? istDayOf(new Date())
+    const from = f ?? to
+    if (from > to) throw ApiError.badRequest('From must be on or before To')
+    if (dayCount(from, to) > REPORT_MAX_DAYS) throw ApiError.badRequest(`Pick at most ${REPORT_MAX_DAYS} days`)
+    return service.callsReport(req.user, { from, to, userId })
+  }),
 )
 
 // Before '/:id', so "sync" is not read as a lead id.
