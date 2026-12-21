@@ -202,3 +202,13 @@ describe('GET /renewals/calls-report', () => {
     expect((await report('sales', RANGE)).status).toBe(403)
   })
 })
+
+describe('dayCount (security review: size the range before building it)', () => {
+  it('counts days inclusively with arithmetic only', async () => {
+    const { dayCount } = await import('../src/modules/renewals/renewals.service.js')
+    expect(dayCount('2021-03-10', '2021-03-10')).toBe(1)
+    expect(dayCount('2021-01-01', '2021-04-02')).toBe(92)
+    expect(dayCount('0001-01-01', '9999-12-31')).toBeGreaterThan(3_000_000)
+    expect(dayCount('2021-03-12', '2021-03-10')).toBe(-1)
+  })
+})

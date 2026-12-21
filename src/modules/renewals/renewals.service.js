@@ -97,6 +97,12 @@ function searchWhere({ q, zoneId }) {
 /** The IST calendar day of an instant, 'YYYY-MM-DD'. */
 export const istDayOf = (at) => new Date(at.getTime() + IST_MS).toISOString().slice(0, 10)
 
+/** How many days `from`..`to` spans, both included (negative when from > to) — arithmetic only, so a huge range is
+ * refused before any list of days is built. */
+export function dayCount(from, to) {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS) + 1
+}
+
 /** Every 'YYYY-MM-DD' from `from` to `to`, both included. */
 export function daysBetween(from, to) {
   const out = []

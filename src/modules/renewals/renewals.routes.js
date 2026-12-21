@@ -4,7 +4,7 @@ import { requireAuth, requireRole } from '../../middleware/auth.js'
 import { validateBody, validateQuery } from '../../middleware/validate.js'
 import { ApiError } from '../../lib/api-error.js'
 import { audit } from '../system-logs/audit.js'
-import { CALL_STATUSES, RENEWAL_ROLES, REPORT_MAX_DAYS, VIEWS, daysBetween, istDayOf, renewalsService as service } from './renewals.service.js'
+import { CALL_STATUSES, RENEWAL_ROLES, REPORT_MAX_DAYS, VIEWS, dayCount, istDayOf, renewalsService as service } from './renewals.service.js'
 import { getRenewalSync } from './renewal-sync.runtime.js'
 
 /**
@@ -55,7 +55,7 @@ renewalRoutes.get(
     const to = t ?? istDayOf(new Date())
     const from = f ?? to
     if (from > to) throw ApiError.badRequest('From must be on or before To')
-    if (daysBetween(from, to).length > REPORT_MAX_DAYS) throw ApiError.badRequest(`Pick at most ${REPORT_MAX_DAYS} days`)
+    if (dayCount(from, to) > REPORT_MAX_DAYS) throw ApiError.badRequest(`Pick at most ${REPORT_MAX_DAYS} days`)
     return service.callsReport(req.user, { from, to, userId })
   }),
 )
