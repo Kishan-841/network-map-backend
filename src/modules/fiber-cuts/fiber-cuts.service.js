@@ -7,10 +7,14 @@ import { zoneScope } from '../../lib/visibility.js'
  * Fibre cut reports (spec docs/superpowers/specs/2026-11-27-technicians-04-fibre-cuts-design.md).
  * DRAFT -> REPORTED (before photo) -> APPROVED | REJECTED (ADMIN) -> CLOSED (after photo).
  * The repair never waits; the after photo unlocks on approval. Photos under fibre-cuts/<id>/.
+ * Up to MAX_PHOTOS per phase in before/afterPhotoUrls; the single columns keep the first (old app builds read them).
+ * Who fixed it (fixedBy, vendor name/phone) is set on close (spec 2026-12-21-fibre-cut-vendor-photos-design).
  */
 export const CORE_COUNTS = [2, 4, 6, 8, 12, 16, 24, 48]
 export const FILERS = new Set(['TECHNICIAN', 'AREA_HEAD'])
 export const PHOTO_PREFIX = 'fibre-cuts'
+export const MAX_PHOTOS = 5
+const PHASES = { BEFORE: ['beforePhotoUrls', 'beforePhotoUrl'], AFTER: ['afterPhotoUrls', 'afterPhotoUrl'] }
 
 let storageOverride = null
 /** Tests swap in an in-memory storage so nothing reaches the real bucket. */
@@ -44,7 +48,14 @@ function scopeOf(actor) {
 
 export function createFiberCutService({ now = () => new Date() } = {}) {
   const sign = async (url) => (url && storage().readUrl ? storage().readUrl(url) : url)
-  const shape = async (c) => ({ ...c, beforePhotoUrl: await sign(c.beforePhotoUrl), afterPhotoUrl: await sign(c.afterPhotoUrl) })
+  const signAll = (urls) => Promise.all((urls ?? []).map(sign))
+  const shape = async (c) => ({
+    ...c,
+    beforePhotoUrl: await sign(c.beforePhotoUrl),
+    afterPhotoUrl: await sign(c.afterPhotoUrl),
+    beforePhotoUrls: await signAll(c.beforePhotoUrls),
+    afterPhotoUrls: await signAll(c.afterPhotoUrls),
+  })
   const ownKey = (url) => {
     const key = url && storage().keyFromUrl?.(url)
     return key && key.startsWith(`${PHOTO_PREFIX}/`) ? key : null
@@ -60,6 +71,14 @@ export function createFiberCutService({ now = () => new Date() } = {}) {
   async function mine(actor, id) {
     const c = await visible(actor, id)
     if (c.createdById !== actor.id) throw ApiError.forbidden('Only the person who reported this cut can change it')
+    return c
+  }
+  /** Photos of a phase can change only by the reporter, BEFORE while a draft, AFTER while approved. */
+  async function photoTarget(actor, id, phase) {
+    if (!PHASES[phase]) throw ApiError.badRequest('Phase must be BEFORE or AFTER')
+    const c = await mine(actor, id)
+    if (phase === 'BEFORE' && c.status !== 'DRAFT') throw ApiError.conflict('The before photos are fixed once the cut is reported')
+    if (phase === 'AFTER' && c.status !== 'APPROVED') throw ApiError.conflict('The after photos are added once the admin has approved the report')
     return c
   }
 
@@ -114,25 +133,51 @@ export function createFiberCutService({ now = () => new Date() } = {}) {
             ...(body.cutFiberLabel !== undefined && { cutFiberLabel: body.cutFiberLabel?.trim() || null }),
           }, include: INCLUDE }))
     },
-    /** BEFORE while a draft; AFTER once approved. A new photo replaces the old (and its file). */
+    /** BEFORE while a draft; AFTER once approved. Appends, up to MAX_PHOTOS; the single column stays the first. */
     async photo(actor, id, phase, file) {
-      if (!['BEFORE', 'AFTER'].includes(phase)) throw ApiError.badRequest('Phase must be BEFORE or AFTER')
+      if (!PHASES[phase]) throw ApiError.badRequest('Phase must be BEFORE or AFTER')
       if (!file) throw ApiError.badRequest('No photo (field name: file)')
-      const c = await mine(actor, id)
-      if (phase === 'BEFORE' && c.status !== 'DRAFT') throw ApiError.conflict('The before photo is fixed once the cut is reported')
-      if (phase === 'AFTER' && c.status !== 'APPROVED') throw ApiError.conflict('The after photo is added once the admin has approved the report')
+      const c = await photoTarget(actor, id, phase)
+      const [list, single] = PHASES[phase]
+      if (c[list].length >= MAX_PHOTOS) throw ApiError.badRequest(`Up to ${MAX_PHOTOS} photos`)
       const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[file.mimetype]
       const { url } = await storage().save({ buffer: file.buffer, extension: ext, contentType: file.mimetype, prefix: `${PHOTO_PREFIX}/${id}` })
-      const field = phase === 'BEFORE' ? 'beforePhotoUrl' : 'afterPhotoUrl'
-      const oldKey = ownKey(c[field])
-      const updated = await prisma.fiberCut.update({ where: { id }, data: { [field]: url }, include: INCLUDE })
-      if (oldKey) await storage().delete({ key: oldKey }).catch(() => {})
-      return shape(updated)
+      // Re-check the count in the write itself, so two uploads at once can't make a 6th.
+      const next = [...c[list], url]
+      const { count } = await prisma.fiberCut.updateMany({
+        where: { id, status: c.status, [list]: { equals: c[list] } },
+        data: { [list]: next, [single]: next[0] },
+      })
+      if (!count) {
+        const key = ownKey(url)
+        if (key) await storage().delete({ key }).catch(() => {})
+        throw ApiError.conflict('The photos changed meanwhile, try again')
+      }
+      return shape(await prisma.fiberCut.findUnique({ where: { id }, include: INCLUDE }))
+    },
+    /** Remove one photo of a phase — same who/state rules as adding. `url` may be the stored or a signed read URL. */
+    async removePhoto(actor, id, phase, url) {
+      if (!url) throw ApiError.badRequest('Which photo? (url)')
+      const c = await photoTarget(actor, id, phase)
+      const [list, single] = PHASES[phase]
+      const keyOf = (u) => storage().keyFromUrl?.(u) ?? null
+      const wanted = keyOf(url)
+      const target = c[list].find((u) => u === url || (wanted && keyOf(u) === wanted))
+      if (!target) throw ApiError.notFound('Photo not found')
+      const next = c[list].filter((u) => u !== target)
+      const { count } = await prisma.fiberCut.updateMany({
+        where: { id, status: c.status, [list]: { equals: c[list] } },
+        data: { [list]: next, [single]: next[0] ?? null },
+      })
+      if (!count) throw ApiError.conflict('The photos changed meanwhile, try again')
+      const key = ownKey(target)
+      if (key && storage().delete) await storage().delete({ key }).catch(() => {})
+      return shape(await prisma.fiberCut.findUnique({ where: { id }, include: INCLUDE }))
     },
     async report(actor, id) {
       const c = await mine(actor, id)
       if (c.status !== 'DRAFT') throw ApiError.conflict('Already reported')
-      if (!c.beforePhotoUrl) throw ApiError.badRequest('Take the before photo (fibre ID visible) first')
+      if (!c.beforePhotoUrls.length) throw ApiError.badRequest('Take the before photo (fibre ID visible) first')
       if (!c.cutFiberLabel) throw ApiError.badRequest('Type the fibre ID of the cut fibre')
       return shape(await prisma.fiberCut.update({ where: { id }, data: { status: 'REPORTED', reportedAt: now() }, include: INCLUDE }))
     },
@@ -148,17 +193,27 @@ export function createFiberCutService({ now = () => new Date() } = {}) {
         await prisma.fiberCut.update({ where: { id }, data: { status: 'REJECTED', rejectReason: reason, decidedAt: now(), decidedById: actor.id }, include: INCLUDE }),
       )
     },
-    async close(actor, id, { afterNote, repairFiberLabel, repairCoreCount }) {
+    /** fixedBy/vendor fields are checked and normalised by the route; OWN_TEAM or none stores no vendor. */
+    async close(actor, id, { afterNote, repairFiberLabel, repairCoreCount, fixedBy, vendorName, vendorPhone }) {
       const c = await mine(actor, id)
       if (c.status !== 'APPROVED') throw ApiError.conflict('Only an approved cut can be closed')
-      if (!c.afterPhotoUrl) throw ApiError.badRequest('Take the after photo (fibre ID visible) first')
+      if (!c.afterPhotoUrls.length) throw ApiError.badRequest('Take the after photo (fibre ID visible) first')
       const label = repairFiberLabel?.trim()
       if (!label) throw ApiError.badRequest('Type the ID of the new fibre used for the repair')
       if (!CORE_COUNTS.includes(repairCoreCount)) throw ApiError.badRequest(`New fibre cores must be one of ${CORE_COUNTS.join(', ')}`)
       return shape(
         await prisma.fiberCut.update({
           where: { id },
-          data: { status: 'CLOSED', closedAt: now(), afterNote: afterNote?.trim() || null, repairFiberLabel: label, repairCoreCount },
+          data: {
+            status: 'CLOSED',
+            closedAt: now(),
+            afterNote: afterNote?.trim() || null,
+            repairFiberLabel: label,
+            repairCoreCount,
+            fixedBy: fixedBy ?? null,
+            vendorName: fixedBy === 'VENDOR' ? vendorName : null,
+            vendorPhone: fixedBy === 'VENDOR' ? vendorPhone : null,
+          },
           include: INCLUDE,
         }),
       )
