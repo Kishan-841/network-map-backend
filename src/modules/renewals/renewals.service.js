@@ -14,6 +14,7 @@ export const CALL_STATUSES = ['NOT_REACHABLE', 'CALL_LATER', 'NOT_RENEWING', 'RE
 const STATUS_OF_VIEW = { call_later: 'CALL_LATER', not_reachable: 'NOT_REACHABLE', ready: 'READY_TO_RENEW', not_renewing: 'NOT_RENEWING' }
 const EVENTS_SHOWN = 100
 export const REPORT_MAX_DAYS = 92
+export const CALL_LIST_MAX = 500
 const IST_MS = (5 * 60 + 30) * 60_000
 const DAY_MS = 86_400_000
 
@@ -125,7 +126,23 @@ export function callersWhere(actor) {
   throw ApiError.forbidden()
 }
 
-export function createRenewalsService({ prisma = realPrisma, now = () => new Date() } = {}) {
+/** The instants that bound IST days `from`..`to` (inclusive): [start, end). */
+function istRange(from, to) {
+  return {
+    start: new Date(Date.parse(`${from}T00:00:00Z`) - IST_MS),
+    end: new Date(Date.parse(`${to}T00:00:00Z`) + DAY_MS - IST_MS),
+  }
+}
+
+export function createRenewalsService({ prisma = realPrisma, now = () => new Date(), callListMax = CALL_LIST_MAX } = {}) {
+  /** One person whose calls the actor may read, or 404 (unknown and out-of-view look the same). */
+  async function findCaller(actor, userId) {
+    const scope = callersWhere(actor)
+    const one = await prisma.user.findFirst({ where: { AND: [{ id: String(userId) }, scope] }, select: { id: true, name: true, role: true } })
+    if (!one) throw ApiError.notFound('Person not found')
+    return one
+  }
+
   /** The lead in the actor's scope, or 404. */
   async function findScoped(actor, id, tx = prisma) {
     const lead = await tx.renewalLead.findFirst({ where: { id: String(id), ...renewalScope(actor) }, include })
@@ -175,14 +192,11 @@ export function createRenewalsService({ prisma = realPrisma, now = () => new Dat
       const showZeros = actor.role !== 'ADMIN' || Boolean(userId)
       let people = null
       if (userId) {
-        const one = await prisma.user.findFirst({ where: { AND: [{ id: String(userId) }, scope] }, select: { id: true, name: true, role: true } })
-        if (!one) throw ApiError.notFound('Person not found')
-        people = [one]
+        people = [await findCaller(actor, userId)]
       } else if (actor.role !== 'ADMIN') {
         people = await prisma.user.findMany({ where: scope, select: { id: true, name: true, role: true, isActive: true } })
       }
-      const start = new Date(Date.parse(`${from}T00:00:00Z`) - IST_MS)
-      const end = new Date(Date.parse(`${to}T00:00:00Z`) + DAY_MS - IST_MS)
+      const { start, end } = istRange(from, to)
       const events = await prisma.renewalLeadEvent.findMany({
         where: {
           kind: 'STATUS',
@@ -235,6 +249,44 @@ export function createRenewalsService({ prisma = realPrisma, now = () => new Dat
         byOutcome,
         days: days.map((day) => ({ day, total: dayTotals.get(day) })),
         people: rows,
+      }
+    },
+
+    /**
+     * Which customers one person called (spec addendum): their STATUS events in IST days `from`..`to`, newest first,
+     * at most `callListMax` (`truncated` when there are more). Same who-sees-whom as the report; no phone numbers.
+     */
+    async callList(actor, { from, to, userId }) {
+      const user = await findCaller(actor, userId)
+      const { start, end } = istRange(from, to)
+      const where = { kind: 'STATUS', userId: user.id, at: { gte: start, lt: end } }
+      const [total, events] = await Promise.all([
+        prisma.renewalLeadEvent.count({ where }),
+        prisma.renewalLeadEvent.findMany({
+          where,
+          orderBy: [{ at: 'desc' }, { id: 'desc' }],
+          take: callListMax,
+          select: {
+            id: true, at: true, callStatus: true, note: true, callbackAt: true,
+            lead: { select: { id: true, name: true, username: true, zoneName: true, planExpiresAt: true } },
+          },
+        }),
+      ])
+      return {
+        user,
+        from,
+        to,
+        total,
+        truncated: total > events.length,
+        calls: events.map((e) => ({
+          id: e.id,
+          at: e.at,
+          day: istDayOf(e.at),
+          callStatus: e.callStatus,
+          note: e.note,
+          callbackAt: e.callbackAt,
+          lead: { id: e.lead.id, name: e.lead.name, username: e.lead.username, zoneName: e.lead.zoneName, expiryDate: e.lead.planExpiresAt },
+        })),
       }
     },
 
