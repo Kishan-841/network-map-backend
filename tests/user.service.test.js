@@ -189,4 +189,15 @@ describe('employee IDs (spec 2026-12-21)', () => {
     await service.updateUser(user.id, { employeeId: 'E9' }, { id: 'l1', role: 'ACQUISITION_LEAD' })
     expect(repo.users[0].employeeId).toBeUndefined()
   })
+  it("a non-admin's rename that would split an ID gets 409 without the other holder's name", async () => {
+    const repo = fakeUserRepository([
+      { id: 'u1', name: 'Ravi', email: 'r1@isp.local', role: 'SURVEYOR', employeeId: 'E7' },
+      { id: 'u2', name: 'Ravi', email: 'r2@isp.local', role: 'ACQUISITION_AGENT', employeeId: 'E7' },
+    ])
+    const service = createUserService({ userRepository: repo })
+    const err = await service.updateUser('u2', { name: 'Ravi K' }, { id: 'l1', role: 'ACQUISITION_LEAD' }).catch((e) => e)
+    expect(err).toMatchObject({ status: 409, code: 'EMPLOYEE_ID_TAKEN' })
+    expect(err.details).toBeUndefined()
+    expect(err.message).not.toContain('Ravi')
+  })
 })

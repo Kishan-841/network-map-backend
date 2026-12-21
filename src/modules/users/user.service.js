@@ -152,13 +152,14 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
 
   // One employee ID may sit on several logins only when they share a name (spec 2026-12-21).
   // `exceptId` is the login being edited — its own current value never counts against it.
-  async function assertEmployeeIdFree(employeeId, name, exceptId) {
+  // Only an ADMIN is told who holds it — a lead or manager may not be allowed to see that user.
+  async function assertEmployeeIdFree(employeeId, name, exceptId, actor) {
     if (!employeeId) return
     const holders = (await userRepository.findByEmployeeId(employeeId)).filter((u) => u.id !== exceptId)
     const holder = differentNameHolder(holders, name)
-    if (holder) {
-      throw new ApiError(409, 'EMPLOYEE_ID_TAKEN', `Employee ID already belongs to ${holder.name}`, { holder: holder.name, holderId: holder.id })
-    }
+    if (!holder) return
+    if (actor?.role !== 'ADMIN') throw new ApiError(409, 'EMPLOYEE_ID_TAKEN', 'This change would put one employee ID on two different people')
+    throw new ApiError(409, 'EMPLOYEE_ID_TAKEN', `Employee ID already belongs to ${holder.name}`, { holder: holder.name, holderId: holder.id })
   }
 
   return {
@@ -174,7 +175,7 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
       if (existing) throw ApiError.conflict('A user with this email already exists')
       // Only an admin sets employee IDs; a lead's or manager's request simply leaves it unset.
       if (actor?.role !== 'ADMIN') delete data.employeeId
-      await assertEmployeeIdFree(data.employeeId, data.name)
+      await assertEmployeeIdFree(data.employeeId, data.name, undefined, actor)
 
       const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS)
       const assignedZones = await zoneAssignment(zoneIds, data.role, 'connect')
@@ -516,7 +517,7 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
       if (actor?.role !== 'ADMIN') delete data.employeeId
       if (data.employeeId !== undefined || (data.name !== undefined && data.name !== current.name)) {
         const nextId = data.employeeId !== undefined ? data.employeeId : current.employeeId
-        await assertEmployeeIdFree(nextId, data.name ?? current.name, id)
+        await assertEmployeeIdFree(nextId, data.name ?? current.name, id, actor)
       }
       // Password is stored only as a hash, never plaintext.
       if (password) data.passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS)
