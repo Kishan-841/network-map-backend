@@ -126,6 +126,9 @@ export const complaintsRepository = {
     }),
 
   /** Raised times only, for the hour-wise chart (a day's complaints in scope — hundreds at most). */
+  /** The light read behind the age buckets (spec 2026-12-21): just what `ageBucket` needs. */
+  listAgeRows: (where) => prisma.complaint.findMany({ where, select: { id: true, status: true, raisedAt: true, modifiedAt: true } }),
+
   listRaisedAt: async (where) => (await prisma.complaint.findMany({ where, select: { raisedAt: true } })).map((r) => r.raisedAt),
 
   // ── Fetch location (spec 2026-12-19) ──
