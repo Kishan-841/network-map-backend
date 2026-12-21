@@ -13,6 +13,9 @@ export const VIEWS = ['todo', 'all', 'mine', 'call_later', 'not_reachable', 'rea
 export const CALL_STATUSES = ['NOT_REACHABLE', 'CALL_LATER', 'NOT_RENEWING', 'READY_TO_RENEW']
 const STATUS_OF_VIEW = { call_later: 'CALL_LATER', not_reachable: 'NOT_REACHABLE', ready: 'READY_TO_RENEW', not_renewing: 'NOT_RENEWING' }
 const EVENTS_SHOWN = 100
+export const REPORT_MAX_DAYS = 92
+const IST_MS = (5 * 60 + 30) * 60_000
+const DAY_MS = 86_400_000
 
 const userPick = { select: { id: true, name: true } }
 const include = { owner: userPick }
@@ -91,6 +94,31 @@ function searchWhere({ q, zoneId }) {
   return and
 }
 
+/** The IST calendar day of an instant, 'YYYY-MM-DD'. */
+export const istDayOf = (at) => new Date(at.getTime() + IST_MS).toISOString().slice(0, 10)
+
+/** Every 'YYYY-MM-DD' from `from` to `to`, both included. */
+export function daysBetween(from, to) {
+  const out = []
+  for (let t = Date.parse(`${from}T00:00:00Z`), end = Date.parse(`${to}T00:00:00Z`); t <= end; t += DAY_MS) {
+    out.push(new Date(t).toISOString().slice(0, 10))
+  }
+  return out
+}
+
+const zeroOutcomes = () => Object.fromEntries(CALL_STATUSES.map((s) => [s, 0]))
+
+/**
+ * Whose calls the actor may read (spec 2026-12-21-deactivation-calls-report-design): ADMIN everyone; AREA_HEAD self +
+ * TECHNICIANs reporting to them (User.managerId); TECHNICIAN self. Fails closed.
+ */
+export function callersWhere(actor) {
+  if (actor?.role === 'ADMIN') return {}
+  if (actor?.role === 'AREA_HEAD') return { OR: [{ id: actor.id }, { role: 'TECHNICIAN', managerId: actor.id }] }
+  if (actor?.role === 'TECHNICIAN') return { id: actor.id }
+  throw ApiError.forbidden()
+}
+
 export function createRenewalsService({ prisma = realPrisma, now = () => new Date() } = {}) {
   /** The lead in the actor's scope, or 404. */
   async function findScoped(actor, id, tx = prisma) {
@@ -131,6 +159,79 @@ export function createRenewalsService({ prisma = realPrisma, now = () => new Dat
   }
 
   return {
+    /**
+     * Calls (STATUS events) per person and IST day, `from`..`to` inclusive ('YYYY-MM-DD'; validated by the route).
+     * Admin: people with calls; area head: also their zero-call technicians; `userId` narrows to one person (404 when
+     * out of view). Events whose user was deleted (userId null) are skipped.
+     */
+    async callsReport(actor, { from, to, userId } = {}) {
+      const scope = callersWhere(actor)
+      const showZeros = actor.role !== 'ADMIN' || Boolean(userId)
+      let people = null
+      if (userId) {
+        const one = await prisma.user.findFirst({ where: { AND: [{ id: String(userId) }, scope] }, select: { id: true, name: true, role: true } })
+        if (!one) throw ApiError.notFound('Person not found')
+        people = [one]
+      } else if (actor.role !== 'ADMIN') {
+        people = await prisma.user.findMany({ where: scope, select: { id: true, name: true, role: true, isActive: true } })
+      }
+      const start = new Date(Date.parse(`${from}T00:00:00Z`) - IST_MS)
+      const end = new Date(Date.parse(`${to}T00:00:00Z`) + DAY_MS - IST_MS)
+      const events = await prisma.renewalLeadEvent.findMany({
+        where: {
+          kind: 'STATUS',
+          at: { gte: start, lt: end },
+          userId: people ? { in: people.map((u) => u.id) } : { not: null },
+        },
+        select: { userId: true, callStatus: true, at: true },
+      })
+
+      const days = daysBetween(from, to)
+      const dayTotals = new Map(days.map((d) => [d, 0]))
+      const byOutcome = zeroOutcomes()
+      const perUser = new Map()
+      for (const e of events) {
+        if (!e.userId || !e.callStatus) continue
+        const day = istDayOf(e.at)
+        dayTotals.set(day, (dayTotals.get(day) ?? 0) + 1)
+        byOutcome[e.callStatus] += 1
+        let p = perUser.get(e.userId)
+        if (!p) perUser.set(e.userId, (p = { total: 0, byOutcome: zeroOutcomes(), days: new Map() }))
+        p.total += 1
+        p.byOutcome[e.callStatus] += 1
+        let pd = p.days.get(day)
+        if (!pd) p.days.set(day, (pd = { day, total: 0, byOutcome: zeroOutcomes() }))
+        pd.total += 1
+        pd.byOutcome[e.callStatus] += 1
+      }
+
+      if (!people) {
+        people = await prisma.user.findMany({ where: { id: { in: [...perUser.keys()] } }, select: { id: true, name: true, role: true } })
+      }
+      const rows = people
+        // Zero-call people only when asked for by id or when they are an active member of the actor's team.
+        .filter((u) => perUser.has(u.id) || (showZeros && (userId || u.isActive !== false)))
+        .map((u) => {
+          const p = perUser.get(u.id)
+          return {
+            user: { id: u.id, name: u.name, role: u.role },
+            total: p?.total ?? 0,
+            byOutcome: p?.byOutcome ?? zeroOutcomes(),
+            days: p ? [...p.days.values()].sort((a, b) => b.day.localeCompare(a.day)) : [],
+          }
+        })
+        .sort((a, b) => b.total - a.total || a.user.name.localeCompare(b.user.name))
+
+      return {
+        from,
+        to,
+        total: rows.reduce((n, r) => n + r.total, 0),
+        byOutcome,
+        days: days.map((day) => ({ day, total: dayTotals.get(day) })),
+        people: rows,
+      }
+    },
+
     async list(actor, { view = 'todo', q, zoneId, page = 1, pageSize = 30 } = {}) {
       const scope = renewalScope(actor)
       const at = now()
