@@ -46,18 +46,27 @@ const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD').refine((s)
   return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === s
 }, 'Invalid date').optional()
 
+/** The report's date rules: IST days, default today..today, from ≤ to, at most REPORT_MAX_DAYS. */
+function reportRange({ from: f, to: t }) {
+  const to = t ?? istDayOf(new Date())
+  const from = f ?? to
+  if (from > to) throw ApiError.badRequest('From must be on or before To')
+  if (dayCount(from, to) > REPORT_MAX_DAYS) throw ApiError.badRequest(`Pick at most ${REPORT_MAX_DAYS} days`)
+  return { from, to }
+}
+
 // Calls per person and IST day (spec 2026-12-21-deactivation-calls-report-design). Before '/:id'.
 renewalRoutes.get(
   '/calls-report',
   validateQuery(z.object({ from: ymd, to: ymd, userId: z.string().trim().min(1).max(60).optional() })),
-  wrap((req) => {
-    const { from: f, to: t, userId } = req.validatedQuery
-    const to = t ?? istDayOf(new Date())
-    const from = f ?? to
-    if (from > to) throw ApiError.badRequest('From must be on or before To')
-    if (dayCount(from, to) > REPORT_MAX_DAYS) throw ApiError.badRequest(`Pick at most ${REPORT_MAX_DAYS} days`)
-    return service.callsReport(req.user, { from, to, userId })
-  }),
+  wrap((req) => service.callsReport(req.user, { ...reportRange(req.validatedQuery), userId: req.validatedQuery.userId })),
+)
+
+// Which customers one person called (same spec, Addendum). Before '/:id'.
+renewalRoutes.get(
+  '/calls-report/calls',
+  validateQuery(z.object({ from: ymd, to: ymd, userId: z.string().trim().min(1).max(60) })),
+  wrap((req) => service.callList(req.user, { ...reportRange(req.validatedQuery), userId: req.validatedQuery.userId })),
 )
 
 // Before '/:id', so "sync" is not read as a lead id.
