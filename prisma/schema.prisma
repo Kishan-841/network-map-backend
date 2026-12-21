@@ -117,6 +117,8 @@ model User {
   id                String               @id @default(cuid())
   name              String
   email             String               @unique
+  /// Company employee ID (21 Dec 2026). Not unique: logins with the same name share one.
+  employeeId        String?
   passwordHash      String
   role              Role                 @default(SURVEYOR)
   isActive          Boolean              @default(true)
@@ -193,6 +195,8 @@ model User {
   renewalLeadsOwned       RenewalLead[]        @relation("RenewalLeadOwner")
   renewalLeadsUpdated     RenewalLead[]        @relation("RenewalLeadStatusBy")
   renewalLeadEvents       RenewalLeadEvent[]   @relation("RenewalLeadEventBy")
+
+  @@index([employeeId])
 }
 
 /// One row per pincode an acquisition agent covers (within one city).

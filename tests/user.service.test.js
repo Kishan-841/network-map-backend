@@ -14,6 +14,7 @@ function fakeUserRepository(seed = []) {
       return user
     },
     list: async () => users,
+    findByEmployeeId: async (employeeId) => users.filter((u) => u.employeeId === employeeId),
     update: async (id, data) => {
       const user = users.find((u) => u.id === id)
       Object.assign(user, data)
@@ -166,5 +167,26 @@ describe('user service', () => {
     const updated = await service.setAccess('u1', { canEditBuildings: true })
     expect(updated.canEditBuildings).toBe(true)
     expect(updated.canManageFiber).toBe(true)
+  })
+})
+
+describe('employee IDs (spec 2026-12-21)', () => {
+  const body = { name: 'Asha Patil', email: 'asha@isp.local', password: 'StrongPass1', role: 'SURVEYOR', employeeId: 'E7' }
+  it('an admin sets one; another name holding it → EMPLOYEE_ID_TAKEN', async () => {
+    const repo = fakeUserRepository([{ id: 'u1', name: 'Ravi', email: 'r@isp.local', role: 'SURVEYOR', employeeId: 'E7' }])
+    const service = createUserService({ userRepository: repo })
+    await expect(service.createUser(body, { role: 'ADMIN' })).rejects.toMatchObject({ status: 409, code: 'EMPLOYEE_ID_TAKEN', details: { holder: 'Ravi' } })
+    repo.users[0].name = ' asha  PATIL'
+    const user = await service.createUser(body, { role: 'ADMIN' })
+    expect(user.employeeId).toBe('E7')
+  })
+  it("a non-admin's employeeId is ignored", async () => {
+    const repo = fakeUserRepository()
+    const service = createUserService({ userRepository: repo })
+    const user = await service.createUser({ ...body, role: 'ACQUISITION_AGENT' }, { id: 'l1', role: 'ACQUISITION_LEAD' })
+    expect(user.email).toBe('asha@isp.local')
+    expect(user.employeeId).toBeUndefined()
+    await service.updateUser(user.id, { employeeId: 'E9' }, { id: 'l1', role: 'ACQUISITION_LEAD' })
+    expect(repo.users[0].employeeId).toBeUndefined()
   })
 })

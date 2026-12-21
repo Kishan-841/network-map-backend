@@ -8,6 +8,7 @@ import {
   bulkZoneAssignSchema,
   bulkCreateUsersSchema,
   userAccessSchema,
+  employeeIdImportSchema,
 } from './user.schemas.js'
 import { userController } from './user.controller.js'
 import { audit } from '../system-logs/audit.js'
@@ -48,6 +49,23 @@ userRoutes.post(
   }),
   validateBody(bulkCreateUsersSchema),
   userController.bulkCreate,
+)
+// Employee IDs from a sheet of names (spec 2026-12-21). Before any '/:id' route.
+userRoutes.post(
+  '/employee-ids',
+  requireRole('ADMIN'),
+  audit('User', 'EmployeeIdImport', {
+    describe: (req, old, body) => {
+      const s = body?.data?.summary
+      if (!s) return 'Employee ID import'
+      const what = req.body?.apply ? `applied to ${body.data.applied} login(s)` : 'preview'
+      return `Employee ID import (${what}): ${s.set} set, ${s.unchanged} unchanged, ${s.not_found} not found, ${s.taken} taken, ${s.conflict} conflict, ${s.invalid} invalid`
+    },
+    // A whole sheet is too big for the log: keep what was decided, not every row.
+    newValue: (req, body) => ({ apply: req.body?.apply === true, rows: req.body?.rows?.length ?? 0, summary: body?.data?.summary ?? null, applied: body?.data?.applied ?? null }),
+  }),
+  validateBody(employeeIdImportSchema),
+  userController.importEmployeeIds,
 )
 userRoutes.get(
   '/',
