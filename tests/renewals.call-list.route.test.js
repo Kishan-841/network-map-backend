@@ -103,6 +103,19 @@ describe('GET /renewals/calls-report/calls', () => {
     expect((await calls('headA', `${RANGE}&userId=${IDS.headB}`)).status).toBe(404)
   })
 
+  it('security review: a customer outside the viewer’s zones keeps the call but hides who and the note', async () => {
+    // headA holds no zones, so none of these leads (no zone) is theirs; the admin sees everything.
+    const a = await calls('headA', `${RANGE}&userId=${IDS.techA}`)
+    expect(a.body.data.calls).toHaveLength(3)
+    for (const c of a.body.data.calls) {
+      expect(c.lead).toEqual({ id: null, name: null, username: null, zoneName: null, expiryDate: null, hidden: true })
+      expect(c.note).toBeNull()
+      expect(c.callStatus).toBeTruthy()
+    }
+    const admin = await calls('admin', `${RANGE}&userId=${IDS.techA}`)
+    expect(admin.body.data.calls.every((c) => c.lead.id && c.lead.hidden === undefined)).toBe(true)
+  })
+
   it('technician: own only; someone else → 404; unknown → 404', async () => {
     expect((await calls('techA', `${RANGE}&userId=${IDS.techA}`)).status).toBe(200)
     expect((await calls('techA2', `${RANGE}&userId=${IDS.techA}`)).status).toBe(404)

@@ -268,25 +268,34 @@ export function createRenewalsService({ prisma = realPrisma, now = () => new Dat
           take: callListMax,
           select: {
             id: true, at: true, callStatus: true, note: true, callbackAt: true,
-            lead: { select: { id: true, name: true, username: true, zoneName: true, planExpiresAt: true } },
+            lead: { select: { id: true, name: true, username: true, zoneName: true, zoneId: true, planExpiresAt: true } },
           },
         }),
       ])
+      // Security review: the call always counts, but a customer outside the viewer's own zones (e.g. an area head
+      // looking at a technician who also works elsewhere) shows no name, username, zone or note.
+      const mine = (lead) => actor.role === 'ADMIN' || (actor.zoneIds ?? []).includes(lead.zoneId)
+      const HIDDEN = { id: null, name: null, username: null, zoneName: null, expiryDate: null, hidden: true }
       return {
         user,
         from,
         to,
         total,
         truncated: total > events.length,
-        calls: events.map((e) => ({
-          id: e.id,
-          at: e.at,
-          day: istDayOf(e.at),
-          callStatus: e.callStatus,
-          note: e.note,
-          callbackAt: e.callbackAt,
-          lead: { id: e.lead.id, name: e.lead.name, username: e.lead.username, zoneName: e.lead.zoneName, expiryDate: e.lead.planExpiresAt },
-        })),
+        calls: events.map((e) => {
+          const visible = mine(e.lead)
+          return {
+            id: e.id,
+            at: e.at,
+            day: istDayOf(e.at),
+            callStatus: e.callStatus,
+            note: visible ? e.note : null,
+            callbackAt: e.callbackAt,
+            lead: visible
+              ? { id: e.lead.id, name: e.lead.name, username: e.lead.username, zoneName: e.lead.zoneName, expiryDate: e.lead.planExpiresAt }
+              : HIDDEN,
+          }
+        }),
       }
     },
 
