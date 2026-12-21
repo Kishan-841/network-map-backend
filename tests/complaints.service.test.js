@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { createComplaintsService } from '../src/modules/complaints/complaints.service.js'
+import { createComplaintsService, ageBucket } from '../src/modules/complaints/complaints.service.js'
+import { complaintsRepository as realRepo } from '../src/modules/complaints/complaints.repository.js'
 
 // The remarks-on-open behaviour, with fakes (the route test covers scope and the list).
 const NOW = Date.parse('2026-10-26T08:00:00Z')
@@ -92,5 +93,89 @@ describe('complaint page speed (audit, 1 Dec 2026: 2.4 s waiting for Synnefo)', 
     const d = await service.getComplaint('k1', { role: 'ADMIN' })
     expect(d.remarks).toHaveLength(1)
     expect(stored.reads).toBe(1)
+  })
+})
+
+describe('complaint age buckets (spec 2026-12-21)', () => {
+  const H = 3600_000
+  const at = (h) => new Date(NOW - h * H)
+  const open = (h) => ({ status: 'PENDING', raisedAt: at(h), modifiedAt: at(h) })
+
+  it('an open complaint is aged up to now, at the bucket edges', () => {
+    expect(ageBucket(open(0), NOW)).toBe('lt2')
+    expect(ageBucket(open(1.99), NOW)).toBe('lt2')
+    expect(ageBucket(open(2), NOW)).toBe('2to4')
+    expect(ageBucket(open(4), NOW)).toBe('4to8')
+    expect(ageBucket(open(8), NOW)).toBe('8to12')
+    expect(ageBucket(open(12), NOW)).toBe('12to24')
+    expect(ageBucket(open(23.99), NOW)).toBe('12to24')
+    expect(ageBucket(open(24), NOW)).toBe('gt24')
+    expect(ageBucket({ ...open(3), status: 'WAITING_CUSTOMER' }, new Date(NOW))).toBe('2to4')
+  })
+
+  it('a finished complaint is aged up to when it was last modified', () => {
+    expect(ageBucket({ status: 'CLOSED', raisedAt: at(30), modifiedAt: at(29) }, NOW)).toBe('lt2')
+    expect(ageBucket({ status: 'RESOLVED', raisedAt: at(30), modifiedAt: at(20) }, NOW)).toBe('8to12')
+  })
+})
+
+describe('GET /complaints list — done and age (fakes)', () => {
+  const H = 3600_000
+  const ageRows = [
+    { id: 'a', status: 'PENDING', raisedAt: new Date(NOW - 1 * H), modifiedAt: new Date(NOW - 1 * H) },
+    { id: 'b', status: 'PENDING', raisedAt: new Date(NOW - 3 * H), modifiedAt: new Date(NOW - 3 * H) },
+    { id: 'c', status: 'CLOSED', raisedAt: new Date(NOW - 30 * H), modifiedAt: new Date(NOW - 29.5 * H) },
+    { id: 'd', status: 'RESOLVED', raisedAt: new Date(NOW - 50 * H), modifiedAt: new Date(NOW - 10 * H) },
+  ]
+
+  function listSetup() {
+    const seen = {}
+    const repo = {
+      async listPage(args) { seen.page = args; return [] },
+      async count(where) { if (!seen.count) seen.count = where; return 0 },
+      async countByStatus() { return {} },
+      async distinctTypes() { return [] },
+      async listAgeRows(where) { seen.ageWhere = where; return ageRows },
+      async getSyncState() { return null },
+    }
+    const service = createComplaintsService({
+      complaintsRepository: repo,
+      customerRepository: {},
+      buildingService: {},
+      getSource: () => null,
+      now: () => NOW,
+      customerScope: { of: async () => ({ buildings: [], where: async () => ({ zone: 'mine' }) }) },
+    })
+    const query = (over) => ({ status: 'all', page: 1, pageSize: 30, ...over })
+    return { service, seen, query }
+  }
+
+  it('every fake method exists on the real repository', () => {
+    for (const m of ['listPage', 'count', 'countByStatus', 'distinctTypes', 'listAgeRows', 'getSyncState']) {
+      expect(typeof realRepo[m], m).toBe('function')
+    }
+  })
+
+  it('counts.ages splits the list (all six buckets), without the age filter', async () => {
+    const { service, seen, query } = listSetup()
+    const res = await service.listComplaints(query({ age: '2to4' }), { role: 'ADMIN' })
+    expect(res.counts.ages).toEqual({ lt2: 2, '2to4': 1, '4to8': 0, '8to12': 0, '12to24': 0, gt24: 1 })
+    expect(JSON.stringify(seen.ageWhere)).not.toContain('"in":["b"]')
+    // the age filter narrows rows and total to the matching ids
+    expect(seen.page.where).toEqual({ AND: [expect.anything(), { id: { in: ['b'] } }] })
+    expect(seen.count).toEqual(seen.page.where)
+  })
+
+  it('without age, rows are not narrowed by id', async () => {
+    const { service, seen, query } = listSetup()
+    await service.listComplaints(query(), { role: 'ADMIN' })
+    expect(JSON.stringify(seen.page.where)).not.toContain('"id"')
+  })
+
+  it('status=done = resolved or closed, newest modified first', async () => {
+    const { service, seen, query } = listSetup()
+    await service.listComplaints(query({ status: 'done' }), { role: 'ADMIN' })
+    expect(JSON.stringify(seen.page.where)).toContain('{"status":{"in":["RESOLVED","CLOSED"]}}')
+    expect(seen.page.orderBy).toEqual([{ modifiedAt: 'desc' }, { id: 'asc' }])
   })
 })

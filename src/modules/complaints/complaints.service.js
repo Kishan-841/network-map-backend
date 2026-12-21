@@ -7,6 +7,27 @@ import { createCustomerScope } from '../customers/customer-scope.js'
 
 const SYNC_ID = 'synnefo'
 
+/** Age buckets for the list (spec 2026-12-21), in hours: [from, to). */
+export const AGE_BUCKETS = [
+  ['lt2', 0, 2],
+  ['2to4', 2, 4],
+  ['4to8', 4, 8],
+  ['8to12', 8, 12],
+  ['12to24', 12, 24],
+  ['gt24', 24, Infinity],
+]
+
+/**
+ * How long a complaint has been (or was) open: raised → now while open, raised → last modified once finished.
+ * @param {{ status: string, raisedAt: Date, modifiedAt: Date }} c
+ * @param {number|Date} now
+ */
+export function ageBucket({ status, raisedAt, modifiedAt }, now) {
+  const end = OPEN_STATUSES.includes(status) ? new Date(now).getTime() : new Date(modifiedAt).getTime()
+  const hours = (end - new Date(raisedAt).getTime()) / 3600_000
+  return (AGE_BUCKETS.find(([, from, to]) => hours >= from && hours < to) ?? AGE_BUCKETS[0])[0]
+}
+
 /**
  * Complaints for the staff app (spec 2026-10-26-complaints-design §5, §7).
  *
@@ -57,6 +78,7 @@ export function createComplaintsService({
   function statusWhere(status, since) {
     if (status === 'all') return null
     if (status === 'open') return { status: { in: OPEN_STATUSES } }
+    if (status === 'done') return { status: { in: DONE_STATUSES } }
     // The app tab's default (spec 2026-12-19): today's, plus anything older that is still open.
     if (status === 'today_or_open') return { OR: [{ raisedAt: { gte: since } }, { status: { in: OPEN_STATUSES } }] }
     if (TODAY_STATUSES[status]) return { status: { in: TODAY_STATUSES[status] }, modifiedAt: { gte: since } }
@@ -74,7 +96,7 @@ export function createComplaintsService({
 
   /** Done lists: most recently finished first. Everything else: newest raised first. */
   function listOrder(status) {
-    const done = Boolean(TODAY_STATUSES[status]) || DONE_STATUSES.includes(status)
+    const done = status === 'done' || Boolean(TODAY_STATUSES[status]) || DONE_STATUSES.includes(status)
     return [{ [done ? 'modifiedAt' : 'raisedAt']: 'desc' }, { id: 'asc' }]
   }
 
@@ -118,20 +140,33 @@ export function createComplaintsService({
     const page = query.page
     const pageSize = query.pageSize
 
-    const [rows, total, byStatus, resolvedToday, closedToday, types, sync] = await Promise.all([
+    // Age (spec 2026-12-21): one light read of the list's own where, bucketed here. With `age` set, its ids
+    // narrow rows and total; the bucket counts never take the age filter.
+    const ageRowsWork = repo.listAgeRows(where)
+    const t = now()
+    let listWhere = where
+    if (query.age) {
+      const ids = (await ageRowsWork).filter((c) => ageBucket(c, t) === query.age).map((c) => c.id)
+      listWhere = { AND: [where, { id: { in: ids } }] }
+    }
+
+    const [rows, total, byStatus, resolvedToday, closedToday, types, sync, ageRows] = await Promise.all([
       repo.listPage({
-        where,
+        where: listWhere,
         orderBy: listOrder(query.status),
         skip: (page - 1) * pageSize,
         take: pageSize,
       }),
-      repo.count(where),
+      repo.count(listWhere),
       repo.countByStatus(base),
       repo.count({ AND: [base, { status: 'RESOLVED', modifiedAt: { gte: since } }] }),
       repo.count({ AND: [base, { status: 'CLOSED', modifiedAt: { gte: since } }] }),
       repo.distinctTypes(scope),
       syncSummary(),
+      ageRowsWork,
     ])
+    const ages = Object.fromEntries(AGE_BUCKETS.map(([key]) => [key, 0]))
+    for (const c of ageRows) ages[ageBucket(c, t)] += 1
 
     const zones = new Map()
     for (const b of buildings) if (b.zone) zones.set(b.zone.id, b.zone)
@@ -150,6 +185,7 @@ export function createComplaintsService({
         closedToday,
         doneToday: resolvedToday + closedToday,
         all: Object.values(byStatus).reduce((sum, n) => sum + n, 0),
+        ages,
       },
       facets: { types, zones: [...zones.values()].sort((a, b) => a.name.localeCompare(b.name)) },
       sync,

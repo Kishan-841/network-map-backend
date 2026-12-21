@@ -16,10 +16,11 @@ const istDayParam = blankToUndefined(z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Us
  * GET /complaints (spec 2026-10-26-complaints-design §7). `open` = Pending + Waiting for customer;
  * `today_or_open` = raised today (IST) OR still open, whenever raised (spec 2026-12-19 — the app tab's default);
  * `resolved_today` / `closed_today` / `done_today` = finished since IST midnight.
+ * `done` = resolved or closed, whenever (spec 2026-12-21); `age` = hours open (`ageBucket` in the service).
  * `raisedFrom` / `raisedTo` = IST days (YYYY-MM-DD, inclusive) the complaint was raised on.
  */
 export const listQuerySchema = z.object({
-  status: blankToUndefined(z.enum(['open', 'today_or_open', 'all', 'done_today', 'resolved_today', 'closed_today', 'PENDING', 'WAITING_CUSTOMER', 'RESOLVED', 'CLOSED']).optional()).transform(
+  status: blankToUndefined(z.enum(['open', 'today_or_open', 'all', 'done', 'done_today', 'resolved_today', 'closed_today', 'PENDING', 'WAITING_CUSTOMER', 'RESOLVED', 'CLOSED']).optional()).transform(
     (v) => v ?? 'open',
   ),
   q: filterText,
@@ -29,6 +30,7 @@ export const listQuerySchema = z.object({
   type: filterText,
   raisedFrom: istDayParam,
   raisedTo: istDayParam,
+  age: blankToUndefined(z.enum(['lt2', '2to4', '4to8', '8to12', '12to24', 'gt24']).optional()),
   page: pageInt(10_000).transform((v) => v ?? 1),
   pageSize: pageInt(100).transform((v) => v ?? 30),
 })

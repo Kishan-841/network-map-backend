@@ -149,6 +149,28 @@ describe('GET /complaints', () => {
     expect(res.body.data.total).toBe(0)
   })
 
+  it('status=done lists resolved and closed, whenever finished, newest modified first', async () => {
+    const res = await list({ status: 'done' })
+    expect(nos(res)).toEqual([k.closedToday.externalNo, k.resolvedOld.externalNo])
+    expect(res.body.data.total).toBe(2)
+  })
+
+  it('counts.ages splits the list by hours open; age narrows rows and total only', async () => {
+    const all = await list({ status: 'all' })
+    // pending: open, raised 2 h ago → 2to4; closed 59 min after raising → lt2; resolved a day after raising → gt24
+    expect(all.body.data.counts.ages).toEqual({ lt2: 1, '2to4': 1, '4to8': 0, '8to12': 0, '12to24': 0, gt24: 1 })
+    const young = await list({ status: 'all', age: 'lt2' })
+    expect(nos(young)).toEqual([k.closedToday.externalNo])
+    expect(young.body.data.total).toBe(1)
+    expect(young.body.data.counts.ages).toEqual(all.body.data.counts.ages)
+    expect(young.body.data.counts.all).toBe(3)
+    const open = await list({ age: 'gt24' })
+    expect(nos(open)).toEqual([])
+    expect(open.body.data.counts.ages).toEqual({ lt2: 0, '2to4': 1, '4to8': 0, '8to12': 0, '12to24': 0, gt24: 0 })
+    expect((await list({ age: '' })).status).toBe(200)
+    expect((await list({ age: 'old' })).status).toBe(400)
+  })
+
   it('rejects an unknown status', async () => {
     expect((await list({ status: 'DELETED' })).status).toBe(400)
   })
