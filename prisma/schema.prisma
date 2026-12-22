@@ -1863,9 +1863,20 @@ model FiberCut {
   cutFiberLabel  String?
   status         FiberCutStatus @default(DRAFT)
   /// Camera photos under fibre-cuts/<id>/ — the fibre ID must be visible.
+  /// The first photo of each phase — kept for old app builds; the lists below are the full set (up to 5 each).
   beforePhotoUrl String?
   afterPhotoUrl  String?
+  beforePhotoUrls String[]     @default([])
+  afterPhotoUrls  String[]     @default([])
   afterNote      String?
+  /// Who repairs it, chosen when the cut is reported (owner, 22 Dec 2026); null on cuts reported by old app builds.
+  fixedBy        FiberCutFixedBy?
+  /// Only when fixedBy = VENDOR. Phone = 10 digits (Indian mobile).
+  vendorName     String?
+  vendorPhone    String?
+  vendorWorkers  Int?
+  /// Photo of the vendor's invoice, added while APPROVED — a vendor's cut needs it to close.
+  vendorInvoiceUrl String?
   /// The one new fibre used for the repair (owner, 3 Dec 2026) — needed to close. afterNote is its notes.
   repairFiberLabel String?
   repairCoreCount  Int?
@@ -1881,6 +1892,11 @@ model FiberCut {
   @@index([status, createdAt])
   @@index([createdById])
   @@index([zoneId])
+}
+
+enum FiberCutFixedBy {
+  OWN_TEAM
+  VENDOR
 }
 
 enum PowerJobStatus {
