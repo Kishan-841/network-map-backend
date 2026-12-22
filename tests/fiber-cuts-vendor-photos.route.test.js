@@ -7,7 +7,7 @@ import { env } from '../src/config/env.js'
 import { prisma } from '../src/lib/prisma.js'
 import { setFiberCutStorageForTests } from '../src/modules/fiber-cuts/fiber-cuts.service.js'
 
-// Who fixed the cut + up to 5 photos per phase (spec docs/superpowers/specs/2026-12-21-fibre-cut-vendor-photos-design.md).
+// Who fixes the cut (asked when reporting) + the vendor's invoice + up to 5 photos per phase (spec docs/superpowers/specs/2026-12-21-fibre-cut-vendor-photos-design.md).
 const app = createApp()
 const S = `fcutv-${Date.now()}`
 const IDS = { admin: `${S}-admin`, head: `${S}-head`, tech: `${S}-tech`, tech2: `${S}-tech2` }
@@ -38,9 +38,13 @@ const post = (who, path, body) => request(app).post(`/api/v1/fibre-cuts${path}`)
 const raw = (id) => prisma.fiberCut.findUnique({ where: { id } })
 const FIX = { repairFiberLabel: 'F-NEW-1', repairCoreCount: 12 }
 
+const VENDOR = { fixedBy: 'VENDOR', vendorName: 'Ravi Splicing', vendorPhone: '9822012345', vendorWorkers: 3 }
+const newCut = (fixer = {}) => post(IDS.tech, '', { zoneId: z1.id, routeName: 'Link', coreCount: 4, cutFiberLabel: 'F-1', ...fixer })
+const patch = (who, id, body) => request(app).patch(`/api/v1/fibre-cuts/${id}`).set(...as(who)).send(body)
+
 /** A fresh cut by tech, moved to APPROVED with one before and one after photo. */
-async function approvedCut() {
-  const c = (await post(IDS.tech, '', { zoneId: z1.id, routeName: 'Link', coreCount: 4, cutFiberLabel: 'F-1' })).body.data
+async function approvedCut(fixer) {
+  const c = (await newCut(fixer)).body.data
   expect((await photo(IDS.tech, c.id, 'BEFORE')).status).toBe(201)
   expect((await post(IDS.tech, `/${c.id}/report`)).status).toBe(200)
   expect((await post(IDS.admin, `/${c.id}/approve`)).status).toBe(200)
@@ -137,53 +141,88 @@ describe('several photos per phase', () => {
     expect((await photo(IDS.tech, cut.id, 'AFTER')).status).toBe(400)
     for (const u of (await raw(cut.id)).afterPhotoUrls) expect((await unphoto(IDS.tech, cut.id, 'AFTER', u)).status).toBe(200)
     expect((await raw(cut.id)).afterPhotoUrl).toBeNull()
-    const res = await post(IDS.tech, `/${cut.id}/close`, { ...FIX, fixedBy: 'OWN_TEAM' })
+    const res = await post(IDS.tech, `/${cut.id}/close`, FIX)
     expect(res.status).toBe(400)
     expect(res.body.error.message).toMatch(/after photo/i)
   })
 })
 
-describe('who fixed it', () => {
-  it('VENDOR needs a name and a phone', async () => {
-    const c = await approvedCut()
-    const none = await post(IDS.tech, `/${c.id}/close`, { ...FIX, fixedBy: 'VENDOR' })
+describe('who will fix it, asked when reporting', () => {
+  it('VENDOR needs a name, a phone and the number of workers', async () => {
+    const none = await newCut({ fixedBy: 'VENDOR' })
     expect(none.status).toBe(400)
-    expect(none.body.error.details).toMatchObject({ vendorName: [expect.stringMatching(/name/)], vendorPhone: [expect.stringMatching(/phone/)] })
-    expect((await post(IDS.tech, `/${c.id}/close`, { ...FIX, fixedBy: 'VENDOR', vendorName: 'Ravi Splicing' })).status).toBe(400)
-    expect((await post(IDS.tech, `/${c.id}/close`, { ...FIX, fixedBy: 'VENDOR', vendorPhone: '9822012345' })).status).toBe(400)
-    expect((await post(IDS.tech, `/${c.id}/close`, { ...FIX, fixedBy: 'VENDOR', vendorName: 'R', vendorPhone: '9822012345' })).status).toBe(400)
-    expect((await post(IDS.tech, `/${c.id}/close`, { ...FIX, fixedBy: 'SOMEONE' })).status).toBe(400)
-    expect((await raw(c.id)).status).toBe('APPROVED')
+    expect(none.body.error.details).toMatchObject({
+      vendorName: [expect.stringMatching(/name/)],
+      vendorPhone: [expect.stringMatching(/phone/)],
+      vendorWorkers: [expect.stringMatching(/workers/)],
+    })
+    for (const bad of [{ vendorName: 'R' }, { vendorPhone: '12345' }, { vendorPhone: '5822012345' }, { vendorWorkers: 0 }, { vendorWorkers: 101 }, { vendorWorkers: 2.5 }, { vendorWorkers: null }, { fixedBy: 'SOMEONE' }])
+      expect((await newCut({ ...VENDOR, ...bad })).status, JSON.stringify(bad)).toBe(400)
   })
-  it('the phone is normalised to 10 digits; a short or non-mobile number is refused', async () => {
-    const c = await approvedCut()
-    const bad = await post(IDS.tech, `/${c.id}/close`, { ...FIX, fixedBy: 'VENDOR', vendorName: 'Ravi', vendorPhone: '12345' })
-    expect(bad.status).toBe(400)
-    expect(bad.body.error.details.vendorPhone[0]).toMatch(/10-digit mobile/)
-    expect((await post(IDS.tech, `/${c.id}/close`, { ...FIX, fixedBy: 'VENDOR', vendorName: 'Ravi', vendorPhone: '5822012345' })).status).toBe(400)
-    const ok = await post(IDS.tech, `/${c.id}/close`, { ...FIX, fixedBy: 'VENDOR', vendorName: '  Ravi Splicing ', vendorPhone: '+91 98220-12345' })
-    expect(ok.status).toBe(200)
-    expect(ok.body.data).toMatchObject({ status: 'CLOSED', fixedBy: 'VENDOR', vendorName: 'Ravi Splicing', vendorPhone: '9822012345' })
-    expect(ok.body.data.afterPhotoUrls).toHaveLength(1)
-    expect(ok.body.data.afterPhotoUrls[0]).toContain('?signed')
-  })
-  it('other accepted phone forms: 91…, 0…', async () => {
-    const a = await approvedCut()
-    expect((await post(IDS.tech, `/${a.id}/close`, { ...FIX, fixedBy: 'VENDOR', vendorName: 'Ravi', vendorPhone: '919822012345' })).body.data.vendorPhone).toBe('9822012345')
-    const b = await approvedCut()
-    expect((await post(IDS.tech, `/${b.id}/close`, { ...FIX, fixedBy: 'VENDOR', vendorName: 'Ravi', vendorPhone: '09822012345' })).body.data.vendorPhone).toBe('9822012345')
+  it('stored trimmed, the phone as 10 digits whatever the prefix', async () => {
+    const res = await newCut({ ...VENDOR, vendorName: '  Ravi Splicing ', vendorPhone: '+91 98220-12345' })
+    expect(res.status).toBe(201)
+    expect(res.body.data).toMatchObject({ ...VENDOR, status: 'DRAFT', vendorInvoiceUrl: null })
+    for (const p of ['919822012345', '09822012345']) expect((await newCut({ ...VENDOR, vendorPhone: p })).body.data.vendorPhone).toBe('9822012345')
   })
   it('OWN_TEAM stores no vendor fields, even if sent', async () => {
-    const c = await approvedCut()
-    const res = await post(IDS.tech, `/${c.id}/close`, { ...FIX, fixedBy: 'OWN_TEAM', vendorName: 'Ravi', vendorPhone: '9822012345' })
-    expect(res.status).toBe(200)
-    expect(res.body.data).toMatchObject({ fixedBy: 'OWN_TEAM', vendorName: null, vendorPhone: null })
+    expect((await newCut({ ...VENDOR, fixedBy: 'OWN_TEAM' })).body.data).toMatchObject({ fixedBy: 'OWN_TEAM', vendorName: null, vendorPhone: null, vendorWorkers: null })
   })
-  it('no fixedBy (old app builds) still closes, stored null', async () => {
+  it('a draft can change it; an edit that does not mention it keeps it; fixed once reported', async () => {
+    const c = (await newCut(VENDOR)).body.data
+    expect((await patch(IDS.tech, c.id, { details: 'Near the bridge' })).body.data).toMatchObject(VENDOR)
+    expect((await patch(IDS.tech, c.id, { fixedBy: 'VENDOR', vendorName: 'Shree' })).status).toBe(400)
+    expect((await patch(IDS.tech, c.id, { fixedBy: 'OWN_TEAM' })).body.data).toMatchObject({ fixedBy: 'OWN_TEAM', vendorName: null, vendorWorkers: null })
+    expect((await patch(IDS.tech, c.id, VENDOR)).body.data).toMatchObject(VENDOR)
+    await photo(IDS.tech, c.id, 'BEFORE')
+    expect((await post(IDS.tech, `/${c.id}/report`)).body.data).toMatchObject({ status: 'REPORTED', ...VENDOR })
+    expect((await patch(IDS.tech, c.id, { fixedBy: 'OWN_TEAM' })).status).toBe(409)
+  })
+  it('the admin sees the vendor before deciding', async () => {
+    const c = (await newCut(VENDOR)).body.data
+    expect((await request(app).get(`/api/v1/fibre-cuts/${c.id}`).set(...as(IDS.admin))).body.data).toMatchObject(VENDOR)
+  })
+})
+
+describe("closing a vendor's cut needs the invoice", () => {
+  it('no invoice, no close; then it closes and keeps the vendor', async () => {
+    const c = await approvedCut(VENDOR)
+    const no = await post(IDS.tech, `/${c.id}/close`, FIX)
+    expect(no.status).toBe(400)
+    expect(no.body.error.message).toMatch(/invoice/i)
+    const up = await photo(IDS.tech, c.id, 'INVOICE')
+    expect(up.status).toBe(201)
+    expect(up.body.data.vendorInvoiceUrl).toMatch(/\?signed$/)
+    const done = await post(IDS.tech, `/${c.id}/close`, { ...FIX, fixedBy: 'OWN_TEAM' })
+    expect(done.body.data).toMatchObject({ status: 'CLOSED', ...VENDOR })
+    expect((await photo(IDS.tech, c.id, 'INVOICE')).status).toBe(409)
+  })
+  it('a second invoice photo replaces the first and removes its file', async () => {
+    const c = await approvedCut(VENDOR)
+    await photo(IDS.tech, c.id, 'INVOICE')
+    const first = (await raw(c.id)).vendorInvoiceUrl
+    await photo(IDS.tech, c.id, 'INVOICE')
+    const second = (await raw(c.id)).vendorInvoiceUrl
+    expect(second).not.toBe(first)
+    expect(files.has(fake.keyFromUrl(first))).toBe(false)
+    expect(files.has(fake.keyFromUrl(second))).toBe(true)
+  })
+  it('refused before approval, for our own team, and for anyone but the reporter', async () => {
+    const draft = (await newCut(VENDOR)).body.data
+    expect((await photo(IDS.tech, draft.id, 'INVOICE')).status).toBe(409)
+    const own = await approvedCut({ fixedBy: 'OWN_TEAM' })
+    expect((await photo(IDS.tech, own.id, 'INVOICE')).status).toBe(400)
+    const c = await approvedCut(VENDOR)
+    expect((await photo(IDS.head, c.id, 'INVOICE')).status).toBe(403)
+    expect((await photo(IDS.tech2, c.id, 'INVOICE')).status).toBe(404)
+  })
+  it('our team closes without an invoice', async () => {
+    const c = await approvedCut({ fixedBy: 'OWN_TEAM' })
+    expect((await post(IDS.tech, `/${c.id}/close`, FIX)).body.data).toMatchObject({ status: 'CLOSED', fixedBy: 'OWN_TEAM', vendorInvoiceUrl: null })
+  })
+  it('a cut reported without saying who (old app builds) still reports and closes, stored null', async () => {
     const c = await approvedCut()
-    const res = await post(IDS.tech, `/${c.id}/close`, FIX)
-    expect(res.status).toBe(200)
-    expect(res.body.data).toMatchObject({ status: 'CLOSED', fixedBy: null, vendorName: null, vendorPhone: null })
+    expect((await post(IDS.tech, `/${c.id}/close`, FIX)).body.data).toMatchObject({ status: 'CLOSED', fixedBy: null, vendorName: null })
   })
 })
 
