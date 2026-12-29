@@ -14,7 +14,8 @@ const inputs = (html) => [...html.matchAll(/<input\b[^>]*>/gi)].map((m) => m[0])
 const inputById = (html, id) => inputs(html).find((t) => attr(t, 'id') === id)
 
 export const isLoginPage = (html) => /id="txtLoginPassword"/i.test(html)
-export const isCalendarPage = (html) => /id="rcbEmployee_Input"/.test(html) && /"itemData":\[/.test(html)
+/** The calendar with people in it: signed out, the page can open with nobody listed. */
+export const isCalendarPage = (html) => /id="rcbEmployee_Input"/.test(html) && /"itemData":\[\{/.test(html)
 
 /** The login form: where it posts, and its hidden fields. */
 export function parseLoginForm(html) {

@@ -10,6 +10,8 @@ import { HrmsLayoutError, HrmsLoginError, HrmsRequestError, HrmsSessionError } f
 import { calendarFields, encodePassword, isCalendarPage, isLoginPage, parseDays, parseLoginForm, parsePeople, parseShown } from './parse.js'
 
 const LOGIN = '/EasyPay/view/loginmain.aspx'
+/** Where a signed-in browser opens the calendar from; without it as Referer the HRMS answers "InvalidAccess". */
+const HOME = '/EasyPay/view/mdimain.aspx'
 const CALENDAR = '/EasyPay/view/Preview_CalendarView.aspx'
 const MAX_HOPS = 8
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -35,6 +37,7 @@ export function createHrmsClient({ url, company, username, password, fetchImpl =
           signal: AbortSignal.timeout(timeoutMs),
           headers: {
             'User-Agent': 'Mozilla/5.0',
+            Referer: `${origin}${HOME}`,
             Cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; '),
             ...(body && { 'Content-Type': 'application/x-www-form-urlencoded' }),
           },

@@ -64,7 +64,10 @@ export async function startFakeHrms({ people, today, port = 0 }) {
     }
     if (!signedIn) return void res.writeHead(302, { location: '/EasyPay/view/loginmain.aspx' }).end()
     if (path === '/EasyPay/view/mdimain.aspx') return void res.end('<html>menu</html>')
+    if (path === '/EasyPay/view/error.aspx') return void res.end('<html>Invalid access</html>')
     if (path === '/EasyPay/view/Preview_CalendarView.aspx') {
+      // Live: a request that does not say it came from inside the site is refused (29 Dec 2026).
+      if (!(req.headers.referer ?? '').includes('/EasyPay/view/')) return void res.writeHead(302, { location: '/EasyPay/view/error.aspx?errmode=InvalidAccess6' }).end()
       if (req.method === 'GET') return void res.end(calendar(people[0], today.slice(0, 7)))
       if (form.has('btnApplyLeave') || form.get('__EVENTTARGET') !== 'rcbEmployee') return void res.writeHead(400).end('not a read')
       if (control.killSessionAfter != null && control.killSessionAfter-- === 0) {
