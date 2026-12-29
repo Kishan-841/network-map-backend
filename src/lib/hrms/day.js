@@ -4,7 +4,9 @@
  */
 import { DAY_END } from '../attendance.js'
 
-const STATUS = { ACCEPT: 'approved', SUBMIT: 'requested' }
+const STATUS = { ACCEPT: 'approved', SUBMIT: 'requested', CANCEL: 'cancelled' }
+/** Leave the HRMS has already settled shows as a status code, sometimes with no leave entry beside it. */
+const LEAVE_CODES = ['PL', 'CL', 'COL']
 
 /** 'HH:MM AM' on an IST day → the instant. */
 function instant(day, text) {
@@ -44,7 +46,7 @@ export function readItems(items) {
     else if (key === 'Leave' || key === 'AR') {
       // One item may hold several, joined with " + ".
       for (const part of `${key}:${text}`.split(' + ')) {
-        const m = /^(Leave|AR):(.*?) ?\[(\w+)\]$/.exec(part.trim())
+        const m = /^(Leave|AR):(.*?) ?\[(\w+)(?:\([^)]*\))?\]$/.exec(part.trim())
         if (!m) continue
         const request = { type: m[2].trim(), status: STATUS[m[3].toUpperCase()] ?? m[3].toLowerCase() }
         if (m[1] === 'Leave') out.leaves.push(request)
@@ -74,7 +76,7 @@ function stateOf({ day, today, nowMinutes, inAt, outAt, r }) {
     if (day < today && r.codes.has('ABSHD')) return 'HALF_DAY'
     return r.late ? 'LATE' : r.leftEarly ? 'LEFT_EARLY' : 'PRESENT'
   }
-  if (has(r.leaves, 'approved')) return 'LEAVE'
+  if (has(r.leaves, 'approved') || LEAVE_CODES.some((c) => r.codes.has(c))) return 'LEAVE'
   if (has(r.offs, 'approved') || r.codes.has('WEO')) return 'OFF'
   if (r.codes.has('PHY')) return 'HOLIDAY'
   if (has(r.leaves, 'requested')) return 'LEAVE_REQUESTED'

@@ -101,3 +101,19 @@ describe('today and the days ahead', () => {
     expect(hrmsDay({ day: '2026-12-01', row: null, today: TODAY, nowMinutes: 700 }).state).toBe('NONE')
   })
 })
+
+// Shapes met in the real HRMS on its first copy, 29 Dec 2026.
+describe('real entries', () => {
+  const read = (items) => hrmsDay({ day: '2026-12-10', row: { items, ...punchTimes('2026-12-10', items) }, today: '2026-12-29', nowMinutes: 840 })
+  it('leave shown only as a status code is leave', () => {
+    expect(read(['InOut:COL']).state).toBe('LEAVE')
+    expect(read(['InOut:CL', 'InOut:WEO']).state).toBe('LEAVE')
+  })
+  it('a cancelled request is said so and does not count; a part-day approval does', () => {
+    expect(read(['Leave:COL [CANCEL]', 'InOut:WEO'])).toMatchObject({ state: 'OFF', notes: ['Leave (COL) cancelled'] })
+    expect(read(['Leave:PL [CANCEL(1)]', 'Leave:PL [ACCEPT(0.5)]'])).toMatchObject({ state: 'LEAVE', notes: ['Leave (PL) cancelled', 'Leave (PL) approved'] })
+  })
+  it('work on a holiday, with comp off asked for', () => {
+    expect(read(['Holiday:Diwali Holiday', '+ Leave:COMP OFF ADJUST [ACCEPT]', 'In:10:00 AM', 'Out:06:30 PM', 'InOut:PHY'])).toMatchObject({ state: 'PRESENT', notes: ['Leave (COMP OFF ADJUST) approved'] })
+  })
+})
