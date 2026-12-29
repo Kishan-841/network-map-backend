@@ -35,14 +35,19 @@ export function alertPlan(alert, since, now) {
   return { technician: remind, areaHead: !alert.headAt }
 }
 
-export function alertText({ name, since, gpsOff }) {
+/** `notRecording`: nothing at all since the punch-in — the app has to be opened once for the route to start (29 Dec 2026). */
+export function alertText({ name, since, gpsOff, notRecording = false }) {
   const at = hm(new Date(since))
   return {
     technician: gpsOff
       ? { title: 'Your location is off', body: 'Turn location on so your work route is recorded.' }
-      : { title: 'Your location isn’t reaching Gazon', body: `Nothing since ${at}. Check location is on and keep Gazon Staff running.` },
+      : notRecording
+        ? { title: 'Open Gazon Staff to record your route', body: `You punched in at ${at}, but no location has arrived yet.` }
+        : { title: 'Your location isn’t reaching Gazon', body: `Nothing since ${at}. Check location is on and keep Gazon Staff running.` },
     areaHead: gpsOff
       ? { title: `${name}’s GPS is off`, body: `Since ${at}. They have been asked to turn it on.` }
-      : { title: `No location from ${name}`, body: `Nothing since ${at}. Their phone may be off, or Gazon stopped.` },
+      : notRecording
+        ? { title: `No location from ${name}`, body: `Punched in at ${at}, but no location yet. They may not have opened Gazon Staff.` }
+        : { title: `No location from ${name}`, body: `Nothing since ${at}. Their phone may be off, or Gazon stopped.` },
   }
 }

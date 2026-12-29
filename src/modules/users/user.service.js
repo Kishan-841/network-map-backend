@@ -4,6 +4,7 @@ import { ApiError } from '../../lib/api-error.js'
 import { prisma } from '../../lib/prisma.js'
 import { toPublicUser } from '../auth/auth.service.js'
 import { BUILDING_EDIT_ROLES, FIBER_ACCESS_ROLES } from '../../middleware/auth.js'
+import { differentNameHolder, planEmployeeIds } from '../../lib/employee-id.js'
 
 const BCRYPT_ROUNDS = 10
 // Roles that work by zone: surveyors, team leaders, managers (10 Oct 2026) and, since
@@ -149,6 +150,18 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
     return undefined
   }
 
+  // One employee ID may sit on several logins only when they share a name (spec 2026-12-21).
+  // `exceptId` is the login being edited — its own current value never counts against it.
+  // Only an ADMIN is told who holds it — a lead or manager may not be allowed to see that user.
+  async function assertEmployeeIdFree(employeeId, name, exceptId, actor) {
+    if (!employeeId) return
+    const holders = (await userRepository.findByEmployeeId(employeeId)).filter((u) => u.id !== exceptId)
+    const holder = differentNameHolder(holders, name)
+    if (!holder) return
+    if (actor?.role !== 'ADMIN') throw new ApiError(409, 'EMPLOYEE_ID_TAKEN', 'This change would put one employee ID on two different people')
+    throw new ApiError(409, 'EMPLOYEE_ID_TAKEN', `Employee ID already belongs to ${holder.name}`, { holder: holder.name, holderId: holder.id })
+  }
+
   return {
     async createUser({ password, zoneIds, cityId, pincodes, managerId, teamLeaderId, ...data }, actor) {
       assertMayManage(actor, data.role)
@@ -160,6 +173,9 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
       }
       const existing = await userRepository.findByEmail(data.email)
       if (existing) throw ApiError.conflict('A user with this email already exists')
+      // Only an admin sets employee IDs; a lead's or manager's request simply leaves it unset.
+      if (actor?.role !== 'ADMIN') delete data.employeeId
+      await assertEmployeeIdFree(data.employeeId, data.name, undefined, actor)
 
       const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS)
       const assignedZones = await zoneAssignment(zoneIds, data.role, 'connect')
@@ -433,6 +449,7 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
           OR: [
             { name: { contains: search, mode: 'insensitive' } },
             { email: { contains: search, mode: 'insensitive' } },
+            { employeeId: { contains: search, mode: 'insensitive' } },
           ],
         }),
       }
@@ -494,6 +511,13 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
         if (canManageFiber !== undefined) data.canManageFiber = canManageFiber
         const canEditBuildings = buildingAccessAfterRoleChange(current, data.role)
         if (canEditBuildings !== undefined) data.canEditBuildings = canEditBuildings
+      }
+      // Employee ID: ADMIN only. Checked when it, or the name it is shared under, changes —
+      // a rename must not leave one ID on two different people.
+      if (actor?.role !== 'ADMIN') delete data.employeeId
+      if (data.employeeId !== undefined || (data.name !== undefined && data.name !== current.name)) {
+        const nextId = data.employeeId !== undefined ? data.employeeId : current.employeeId
+        await assertEmployeeIdFree(nextId, data.name ?? current.name, id, actor)
       }
       // Password is stored only as a hash, never plaintext.
       if (password) data.passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS)
@@ -559,6 +583,34 @@ export function createUserService({ userRepository, zoneRepository, cityReposito
       // after the update so a refused update has no side effect.
       if (current.role === 'MANAGER' && roleChanged) await userRepository.clearSurveyorReports(id)
       return toPublicUser(user)
+    },
+
+    /**
+     * Employee IDs from a sheet of { name, employeeId } (ADMIN). Every row gets one outcome
+     * (lib/employee-id.js planEmployeeIds). apply: false is a preview and writes nothing;
+     * apply: true writes the 'set' rows — each to every login with that name — in one
+     * transaction and answers the same shape plus `applied` (logins updated).
+     */
+    async importEmployeeIds({ rows, apply }) {
+      const plan = planEmployeeIds(rows, await userRepository.listForEmployeeIds())
+      if (!apply) return plan
+      const writes = new Map()
+      for (const r of plan.rows) {
+        if (r.outcome !== 'set') continue
+        for (const u of r.users) if (u.previous !== r.employeeId) writes.set(u.id, r.employeeId)
+      }
+      const byId = new Map()
+      for (const [userId, employeeId] of writes) {
+        if (!byId.has(employeeId)) byId.set(employeeId, [])
+        byId.get(employeeId).push(userId)
+      }
+      await prisma.$transaction(
+        async (tx) => {
+          for (const [employeeId, ids] of byId) await tx.user.updateMany({ where: { id: { in: ids } }, data: { employeeId } })
+        },
+        { timeout: 30000 },
+      )
+      return { ...plan, applied: writes.size }
     },
 
     // Per-user accesses, granted by an ADMIN one tick at a time. Each access

@@ -16,6 +16,12 @@ const pincodeSchema = z.string().trim().regex(/^[1-9][0-9]{5}$/, 'Must be a 6-di
 
 // Policy chosen for field teams: 8+ chars with a letter and a number —
 // balances account security with typability on mobile keyboards.
+// Employee ID (spec 2026-12-21): trimmed, 1–40 characters; '' or null clears it.
+const employeeIdSchema = z.preprocess(
+  (v) => (typeof v === 'string' ? (v.trim() === '' ? null : v.trim()) : v),
+  z.string().max(40, 'Employee ID is at most 40 characters').nullable(),
+)
+
 const passwordSchema = z
   .string()
   .min(8, 'At least 8 characters')
@@ -35,6 +41,15 @@ export const createUserSchema = z.object({
   // clears it for everyone else and checks the referenced roles.
   managerId: z.string().min(1).nullish(),
   teamLeaderId: z.string().min(1).nullish(),
+  employeeId: employeeIdSchema.optional(),
+})
+
+// Employee IDs from a sheet (ADMIN). Rows stay permissive — a blank or over-long cell is
+// reported per row as 'invalid' rather than refusing the whole sheet.
+const sheetCell = z.preprocess((v) => (v === null || v === undefined ? '' : typeof v === 'number' ? String(v) : v), z.string().max(500))
+export const employeeIdImportSchema = z.object({
+  rows: z.array(z.object({ name: sheetCell, employeeId: sheetCell }).strip()).min(1).max(2000),
+  apply: z.boolean(),
 })
 
 export const bulkZoneAssignSchema = z.object({
@@ -90,6 +105,7 @@ export const updateUserSchema = z
     pincodes: z.array(pincodeSchema).max(50),
     managerId: z.string().min(1).nullable(),
     teamLeaderId: z.string().min(1).nullable(),
+    employeeId: employeeIdSchema,
   })
   .partial()
 

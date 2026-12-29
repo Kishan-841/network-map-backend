@@ -1,18 +1,20 @@
 import { ApiError } from '../../lib/api-error.js'
-import { ATTENDANCE_ROLES, dayState, isOffDay, istDay, istMinutes, needsStart } from '../../lib/attendance.js'
+import { ATTENDANCE_ROLES, istDay, istMinutes } from '../../lib/attendance.js'
+import { hrmsDay } from '../../lib/hrms/day.js'
 import { getStorageProvider } from '../../lib/storage/index.js'
 import { attendanceRepository } from './attendance.repository.js'
+import { getHrmsSync } from './hrms-sync.js'
 
 /**
- * Start / End day and attendance calendars (spec 2026-11-27-technicians-02-attendance).
+ * Attendance as the HRMS has it (spec docs/superpowers/specs/2026-12-29-hrms-attendance-design.md; owner: the HRMS is
+ * the only record — punches, leave and offs happen there, nothing is marked here). People are matched by employee ID.
  * Who sees whom (owner, 27 Nov 2026): yourself; an area head their technicians; a team
- * leader their sales executives; a sales manager their TLs + executives (view only); the
+ * leader their sales executives; a sales manager their TLs + executives; the
  * admin everyone. Someone outside your scope answers 404, like every scoped read.
  */
 const ROLES = [...ATTENDANCE_ROLES]
-/** Storage folder for selfies: attendance/<userId>/YYYY/MM/<uuid>.jpg */
+/** Storage folder of the old Start / End day selfies: attendance/<userId>/YYYY/MM/<uuid>.jpg */
 export const SELFIE_PREFIX = 'attendance'
-const MARKERS = new Set(['ADMIN', 'AREA_HEAD', 'TEAM_LEADER'])
 
 /** Prisma `where` for the people an actor may see besides themselves; null = nobody. */
 function teamWhere(actor) {
@@ -53,48 +55,26 @@ const monthDays = (month) => {
 }
 const dayKey = (date) => date.toISOString().slice(0, 10)
 
-export function createAttendanceService({ repo = attendanceRepository, storage = getStorageProvider(), now = () => new Date() } = {}) {
-  const sign = async (url) => (url && storage?.readUrl ? storage.readUrl(url) : url)
-  // A selfie must be THIS person's attendance upload (POST /attendance/selfie files it
-  // under attendance/<userId>/). Any other file in our storage — someone's cheque photo,
-  // another person's selfie — is refused, so the 2-month sweep can only ever delete
-  // attendance selfies (security review, 27 Nov 2026).
-  const ownPhoto = (actor, url) => {
-    const key = storage?.keyFromUrl?.(url)
-    if (!key || !key.startsWith(`${SELFIE_PREFIX}/${actor.id}/`)) throw ApiError.badRequest('The selfie must be taken in the app')
-    return storage.canonicalUrl ? storage.canonicalUrl(url) : url
-  }
+/**
+ * Why someone's attendance can't be shown, or null when it can: NO_ID (no employee ID on the login), NOT_SYNCED (not
+ * read yet), NOT_IN_HRMS (nobody has that ID there), LEFT (the HRMS says they left — usually a wrong ID).
+ */
+function linkProblem(user, person, today) {
+  if (!user.employeeId) return 'NO_ID'
+  if (!person) return 'NOT_SYNCED'
+  if (!person.found) return 'NOT_IN_HRMS'
+  return person.leftOn && dayKey(person.leftOn) < today ? 'LEFT' : null
+}
 
-  async function offConfig(from, to) {
-    const [setting, holidays] = await Promise.all([repo.settings(), repo.holidays(from, to)])
-    return { weeklyOff: setting?.weeklyOff ?? [], holidays: new Map(holidays.map((h) => [dayKey(h.date), h.name])) }
-  }
-
+export function createAttendanceService({ repo = attendanceRepository, storage = getStorageProvider(), sync = getHrmsSync(), now = () => new Date() } = {}) {
   function clock() {
     const t = now()
     return { today: istDay(t), nowMinutes: istMinutes(t) }
   }
 
-  async function shape(day, record, cfg, clk) {
-    const off = isOffDay(day, cfg)
-    const s = dayState({ day, record, off, ...clk })
-    return {
-      date: day,
-      ...s,
-      holidayName: cfg.holidays.get(day) ?? null,
-      startedAt: record?.startedAt ?? null,
-      endedAt: record?.endedAt ?? null,
-      startLat: record?.startLat ?? null,
-      startLng: record?.startLng ?? null,
-      endLat: record?.endLat ?? null,
-      endLng: record?.endLng ?? null,
-      startPhotoUrl: await sign(record?.startPhotoUrl),
-      endPhotoUrl: await sign(record?.endPhotoUrl),
-      overrideStatus: record?.overrideStatus ?? null,
-      overrideReason: record?.overrideReason ?? null,
-      overrideBy: record?.overrideBy ?? null,
-      overrideAt: record?.overrideAt ?? null,
-    }
+  const shape = (day, row, clk) => {
+    const { inAt, outAt, ...d } = hrmsDay({ day, row, ...clk })
+    return { date: day, ...d, startedAt: inAt, endedAt: outAt }
   }
 
   /** The person `userId` if the actor may see them, else 404. */
@@ -105,57 +85,46 @@ export function createAttendanceService({ repo = attendanceRepository, storage =
     return user
   }
 
+  /** One person's days and link, by the employee ID on their login. */
+  async function load(user, from, to) {
+    const ids = user?.employeeId ? [user.employeeId] : []
+    const [rows, [person]] = await Promise.all([repo.hrmsDays(ids, from, to), repo.hrmsPeople(ids)])
+    return { byDay: new Map(rows.map((r) => [dayKey(r.date), r])), person }
+  }
+
   return {
+    /** The signed-in person's day. `record` and `needsStart` keep the shape app versions before 29 Dec 2026 read. */
     async today(actor) {
       const clk = clock()
-      const cfg = await offConfig(clk.today, clk.today)
-      const record = await repo.findDay(actor.id, clk.today)
-      const day = await shape(clk.today, record, cfg, clk)
+      const attendanceRole = ATTENDANCE_ROLES.has(actor.role)
+      const user = attendanceRole ? await repo.findUser(actor.id) : null
+      const { byDay, person } = await load(user, clk.today, clk.today)
+      const problem = user ? linkProblem(user, person, clk.today) : null
+      const day = shape(clk.today, problem ? null : (byDay.get(clk.today) ?? null), clk)
       return {
         ...day,
-        attendanceRole: ATTENDANCE_ROLES.has(actor.role),
-        record: record ? { startedAt: record.startedAt, endedAt: record.endedAt, overrideStatus: record.overrideStatus } : null,
-        needsStart: needsStart({ role: actor.role, record, off: isOffDay(clk.today, cfg), nowMinutes: clk.nowMinutes }),
+        state: problem ?? day.state,
+        problem,
+        syncedAt: person?.syncedAt ?? null,
+        attendanceRole,
+        record: day.startedAt ? { startedAt: day.startedAt, endedAt: day.endedAt, overrideStatus: null } : null,
+        needsStart: false,
       }
-    },
-
-    /** Save a selfie under the person's own attendance folder. */
-    async saveSelfie(actor, file) {
-      if (!ATTENDANCE_ROLES.has(actor.role)) throw ApiError.forbidden('Your role does not record attendance')
-      if (!file) throw ApiError.badRequest('No photo (field name: file)')
-      const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[file.mimetype]
-      const { url } = await storage.save({ buffer: file.buffer, extension: ext, contentType: file.mimetype, prefix: `${SELFIE_PREFIX}/${actor.id}` })
-      return { url, previewUrl: await sign(url) }
-    },
-
-    async start(actor, { photoUrl, latitude, longitude }) {
-      if (!ATTENDANCE_ROLES.has(actor.role)) throw ApiError.forbidden('Your role does not record attendance')
-      const t = now()
-      const day = istDay(t)
-      const existing = await repo.findDay(actor.id, day)
-      if (existing?.startedAt) throw ApiError.conflict('Your day has already started')
-      return repo.start(actor.id, day, { startedAt: t, startLat: latitude, startLng: longitude, startPhotoUrl: ownPhoto(actor, photoUrl) })
-    },
-
-    async end(actor, { photoUrl, latitude, longitude }) {
-      if (!ATTENDANCE_ROLES.has(actor.role)) throw ApiError.forbidden('Your role does not record attendance')
-      const t = now()
-      const existing = await repo.findDay(actor.id, istDay(t))
-      if (!existing?.startedAt) throw ApiError.badRequest('Start your day first')
-      if (existing.endedAt) throw ApiError.conflict('Your day has already ended')
-      return repo.end(existing.id, { endedAt: t, endLat: latitude, endLng: longitude, endPhotoUrl: ownPhoto(actor, photoUrl) })
     },
 
     async calendar(actor, { userId, month }) {
       const user = await visibleUser(actor, userId ?? actor.id)
       const days = monthDays(month)
-      const [cfg, rows] = await Promise.all([offConfig(days[0], days.at(-1)), repo.range([user.id], days[0], days.at(-1))])
-      const byDay = new Map(rows.map((r) => [dayKey(r.date), r]))
       const clk = clock()
+      const { byDay, person } = await load(user, days[0], days.at(-1))
       return {
-        user: { id: user.id, name: user.name, role: user.role },
+        user: { id: user.id, name: user.name, role: user.role, employeeId: user.employeeId },
         month,
-        days: await Promise.all(days.map((d) => shape(d, byDay.get(d) ?? null, cfg, clk))),
+        problem: linkProblem(user, person, clk.today),
+        syncedAt: person?.syncedAt ?? null,
+        /** False: this month was never copied (we copy this month and the one before). */
+        copied: byDay.size > 0,
+        days: days.map((d) => shape(d, byDay.get(d) ?? null, clk)),
       }
     },
 
@@ -165,42 +134,37 @@ export function createAttendanceService({ repo = attendanceRepository, storage =
       const clk = clock()
       const day = date ?? clk.today
       const people = await repo.people(ROLES, where)
-      const [cfg, rows] = await Promise.all([offConfig(day, day), repo.range(people.map((p) => p.id), day, day)])
-      const byUser = new Map(rows.map((r) => [r.userId, r]))
+      const ids = [...new Set(people.map((p) => p.employeeId).filter(Boolean))]
+      const [rows, hrmsPeople] = await Promise.all([repo.hrmsDays(ids, day, day), repo.hrmsPeople(ids)])
+      const rowOf = new Map(rows.map((r) => [r.employeeId, r]))
+      const personOf = new Map(hrmsPeople.map((p) => [p.employeeId, p]))
+      const read = hrmsPeople.map((p) => p.syncedAt).filter(Boolean)
       return {
         date: day,
-        off: isOffDay(day, cfg),
-        holidayName: cfg.holidays.get(day) ?? null,
-        rows: await Promise.all(people.map(async (user) => ({ user, ...(await shape(day, byUser.get(user.id) ?? null, cfg, clk)) }))),
+        /** The oldest copy among these people: everyone shown is at least this fresh. */
+        syncedAt: read.length ? new Date(Math.min(...read)) : null,
+        rows: people.map((user) => {
+          const person = personOf.get(user.employeeId)
+          const problem = linkProblem(user, person, day)
+          const view = shape(day, problem ? null : (rowOf.get(user.employeeId) ?? null), clk)
+          // The HRMS's name shows the admin an ID typed on the wrong login.
+          const shown = actor.role === 'ADMIN' ? { ...user, hrmsName: person?.name ?? null } : user
+          return { user: shown, ...view, state: problem ?? view.state, problem }
+        }),
       }
     },
 
-    async override(actor, { userId, date, status, reason }) {
-      if (!MARKERS.has(actor.role)) throw ApiError.forbidden('Only an area head, team leader or admin can mark a day')
-      const user = await repo.findUser(userId)
-      if (!inTeam(actor, user)) throw ApiError.notFound('Person not found')
-      return repo.mark(userId, date, {
-        overrideStatus: status,
-        overrideReason: status ? reason : null,
-        overrideById: status ? actor.id : null,
-        overrideAt: status ? now() : null,
-      })
+    /** For the admin: is the copy running, when did it last work, and what went wrong. */
+    async syncStatus() {
+      const s = await sync.state()
+      return { enabled: sync.enabled, running: sync.isRunning(), lastRunAt: s?.lastRunAt ?? null, lastOkAt: s?.lastOkAt ?? null, lastError: s?.lastError ?? null }
     },
 
-    holidays: () => repo.holidays(),
-    async addHoliday({ date, name }) {
-      if (await repo.findHolidayByDate(date)) throw ApiError.conflict('That date is already a holiday')
-      return repo.addHoliday(date, name)
-    },
-    async deleteHoliday(id) {
-      if (!(await repo.findHoliday(id))) throw ApiError.notFound('Holiday not found')
-      return repo.deleteHoliday(id)
-    },
-    async settings() {
-      return { weeklyOff: (await repo.settings())?.weeklyOff ?? [] }
-    },
-    async saveSettings({ weeklyOff }) {
-      return { weeklyOff: (await repo.saveSettings([...new Set(weeklyOff)].sort())).weeklyOff }
+    /** Starts a copy and returns at once (about 1 second for 3 people). */
+    async syncNow() {
+      if (!sync.enabled) throw ApiError.serviceUnavailable('The HRMS login is not set on this server')
+      sync.run().catch((err) => console.error('HRMS sync failed:', err?.message))
+      return this.syncStatus()
     },
 
     /** Hard-delete selfie files older than 2 months; the times and places stay (spec). */

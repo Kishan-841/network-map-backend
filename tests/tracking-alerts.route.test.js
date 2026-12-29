@@ -13,6 +13,12 @@ const IDS = { head: `${S}-head`, tech: `${S}-tech`, other: `${S}-other`, sm: `${
 const as = (id) => ['Authorization', `Bearer ${jwt.sign({ sub: id }, env.jwtSecret, { audience: 'staff', expiresIn: '1h' })}`]
 // A fixed working-day clock: 30 Nov 2026, IST.
 const T = (h, m) => new Date(Date.UTC(2026, 10, 30, h, m) - 5.5 * 3600_000)
+// Their day is open: punched in at 9:40 in the HRMS, not out (since 29 Dec 2026).
+const punchIn = async (userId) => {
+  await prisma.user.update({ where: { id: userId }, data: { employeeId: userId } })
+  await prisma.hrmsPerson.create({ data: { employeeId: userId, found: true, syncedAt: T(13, 0) } })
+  await prisma.hrmsDay.create({ data: { employeeId: userId, date: new Date('2026-11-30'), items: [], inAt: T(9, 40) } })
+}
 const tok = (n) => `ExponentPushToken[${S}-${n}]`
 
 beforeAll(async () => {
@@ -20,18 +26,20 @@ beforeAll(async () => {
   await user(IDS.head, 'AREA_HEAD')
   await user(IDS.tech, 'TECHNICIAN', { managerId: IDS.head })
   await user(IDS.other, 'TECHNICIAN', { managerId: IDS.head })
-  await prisma.attendanceDay.create({ data: { userId: IDS.tech, date: new Date('2026-11-30'), startedAt: T(9, 40) } })
-  await prisma.attendanceDay.create({ data: { userId: IDS.other, date: new Date('2026-11-30'), startedAt: T(9, 40) } })
+  await punchIn(IDS.tech)
+  await punchIn(IDS.other)
   await prisma.locationPoint.create({ data: { userId: IDS.tech, at: T(11, 0), latitude: 18.5, longitude: 73.8 } })
   await prisma.locationPoint.create({ data: { userId: IDS.other, at: T(11, 20), latitude: 18.5, longitude: 73.8 } })
   // A sales executive: managerId is their sales manager, teamLeaderId their team leader.
   await user(IDS.sm, 'SALES_MANAGER')
   await user(IDS.tl, 'TEAM_LEADER', { managerId: IDS.sm })
   await user(IDS.se, 'SALES_EXECUTIVE', { managerId: IDS.sm, teamLeaderId: IDS.tl })
-  await prisma.attendanceDay.create({ data: { userId: IDS.se, date: new Date('2026-11-30'), startedAt: T(9, 40) } })
+  await punchIn(IDS.se)
   await prisma.locationPoint.create({ data: { userId: IDS.se, at: T(11, 0), latitude: 18.5, longitude: 73.8 } })
 })
 afterAll(async () => {
+  await prisma.hrmsDay.deleteMany({ where: { employeeId: { startsWith: S } } })
+  await prisma.hrmsPerson.deleteMany({ where: { employeeId: { startsWith: S } } })
   await prisma.user.deleteMany({ where: { id: { in: [IDS.tech, IDS.other, IDS.se] } } })
   await prisma.user.deleteMany({ where: { id: IDS.tl } })
   await prisma.user.deleteMany({ where: { id: { in: Object.values(IDS) } } })
@@ -158,7 +166,7 @@ describe('a silent team leader or area head (addendum 19 Dec)', () => {
       await prisma.staffPushToken.create({ data: { userId: who, token: tok(n), platform: 'android' } })
     }
     for (const who of [IDS.tl, IDS.head]) {
-      await prisma.attendanceDay.create({ data: { userId: who, date: new Date('2026-11-30'), startedAt: T(9, 40) } })
+      await punchIn(who)
       await prisma.locationPoint.create({ data: { userId: who, at: T(11, 0), latitude: 18.5, longitude: 73.8 } })
     }
   })
@@ -179,5 +187,29 @@ describe('a silent team leader or area head (addendum 19 Dec)', () => {
   })
   it("the web Today page's silent list still leaves area heads out", async () => {
     expect(await silentTechnicians(T(11, 35), { id: { in: [IDS.head, IDS.tl] } })).toEqual([])
+  })
+})
+
+describe('the day comes from the HRMS (29 Dec 2026)', () => {
+  const run = async (now, only = [IDS.other]) => {
+    const sent = []
+    const push = { send: async (msgs) => (sent.push(...msgs), msgs.map(() => ({ status: 'ok' }))) }
+    await prisma.trackingAlert.deleteMany({ where: { userId: { in: only } } })
+    return { ...(await createTrackingAlerts({ push, now: () => now }).run({ only })), sent }
+  }
+  it('punched in but the app never opened: they are asked to open it', async () => {
+    await prisma.locationPoint.deleteMany({ where: { userId: IDS.other } })
+    await prisma.trackingEvent.deleteMany({ where: { userId: IDS.other } })
+    await prisma.staffPushToken.create({ data: { userId: IDS.other, token: tok('o3'), platform: 'android' } })
+    const { sent } = await run(T(10, 15))
+    expect(sent.find((m) => m.to === tok('o3'))).toMatchObject({ title: 'Open Gazon Staff to record your route', body: 'You punched in at 09:40, but no location has arrived yet.' })
+  })
+  it('nobody is called silent on an old copy, or after punching out', async () => {
+    await prisma.hrmsPerson.update({ where: { employeeId: IDS.other }, data: { syncedAt: T(10, 0) } })
+    expect((await run(T(11, 0))).checked).toBe(0)
+    await prisma.hrmsPerson.update({ where: { employeeId: IDS.other }, data: { syncedAt: T(11, 0) } })
+    expect((await run(T(11, 0))).checked).toBe(1)
+    await prisma.hrmsDay.updateMany({ where: { employeeId: IDS.other }, data: { outAt: T(10, 50) } })
+    expect((await run(T(11, 0))).checked).toBe(0)
   })
 })

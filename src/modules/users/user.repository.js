@@ -50,6 +50,12 @@ export const userRepository = {
       },
     }),
   count: (where) => prisma.user.count({ where }),
+  /** Every login holding this employee ID (several only when they share a name). */
+  findByEmployeeId: (employeeId) =>
+    prisma.user.findMany({ where: { employeeId }, select: { id: true, name: true, employeeId: true } }),
+  /** Every login, active or not — what a sheet of names is matched against. */
+  listForEmployeeIds: () =>
+    prisma.user.findMany({ select: { id: true, name: true, email: true, role: true, isActive: true, employeeId: true } }),
   /// Acquisition agent's covered pincodes + city (empty for other roles).
   assignedPincodes: (userId) =>
     prisma.userPincode.findMany({

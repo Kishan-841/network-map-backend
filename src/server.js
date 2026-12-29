@@ -20,6 +20,7 @@ import { createComplaintPoller } from './modules/complaints/complaint-poller.js'
 import { complaintsRepository } from './modules/complaints/complaints.repository.js'
 import { createSynnefoComplaintSource } from './lib/complaints/synnefo-source.js'
 import { attendanceService } from './modules/attendance/attendance.service.js'
+import { getHrmsSync } from './modules/attendance/hrms-sync.js'
 import { popMaintenanceService } from './modules/pop-maintenance/pop-maintenance.service.js'
 import { sweepOldTracking } from './modules/tracking/tracking.service.js'
 import { createTrackingAlerts } from './modules/tracking/tracking-alerts.service.js'
@@ -118,6 +119,15 @@ if (getPortalClient().enabled && process.env.NODE_ENV !== 'test' && env.networkA
   console.log('Network alerts from the OLT portal: on (every 2 min)')
 }
 
+// Attendance from the HRMS (spec 2026-12-29-hrms-attendance-design): this month of everyone with an employee ID, every
+// 10 min. Needs HRMS_COMPANY/USER/PASSWORD; HRMS_SYNC=off disables it.
+let hrmsSync = null
+if (getHrmsSync().enabled && process.env.NODE_ENV !== 'test' && env.hrms.sync) {
+  hrmsSync = getHrmsSync()
+  hrmsSync.start()
+  console.log('Attendance from the HRMS: on (every 10 min)')
+}
+
 // Attendance selfies are hard-deleted after 2 months (spec 2026-11-27-technicians-02):
 // once a minute after boot, then daily. Never in tests.
 let selfieTimer = null
@@ -163,6 +173,7 @@ async function shutdown(signal) {
   recentActivations?.stop()
   activationSync?.stop()
   networkAlertsSync?.stop()
+  hrmsSync?.stop()
   if (selfieTimer) clearInterval(selfieTimer)
   nightlyPull?.stop()
   nightlyRenewals?.stop()

@@ -117,6 +117,8 @@ model User {
   id                String               @id @default(cuid())
   name              String
   email             String               @unique
+  /// Company employee ID (21 Dec 2026). Not unique: logins with the same name share one.
+  employeeId        String?
   passwordHash      String
   role              Role                 @default(SURVEYOR)
   isActive          Boolean              @default(true)
@@ -193,6 +195,8 @@ model User {
   renewalLeadsOwned       RenewalLead[]        @relation("RenewalLeadOwner")
   renewalLeadsUpdated     RenewalLead[]        @relation("RenewalLeadStatusBy")
   renewalLeadEvents       RenewalLeadEvent[]   @relation("RenewalLeadEventBy")
+
+  @@index([employeeId])
 }
 
 /// One row per pincode an acquisition agent covers (within one city).
@@ -1763,6 +1767,35 @@ model AttendanceSetting {
   id        String   @id @default("default")
   weeklyOff Int[]    @default([])
   updatedAt DateTime @updatedAt
+}
+
+// ── Attendance copied from the HRMS (spec docs/superpowers/specs/2026-12-29-hrms-attendance-design.md) ──
+// The HRMS is the only record; AttendanceDay above is the app's own Start / End day (27 Nov – Dec 2026), no longer written.
+
+/// One employee ID that a login of ours carries, as last seen in the HRMS.
+model HrmsPerson {
+  employeeId String    @id
+  /// The HRMS's own name for this ID — lets the admin spot a wrong ID.
+  name       String?
+  found      Boolean   @default(false)
+  /// Set when the HRMS says they left.
+  leftOn     DateTime? @db.Date
+  /// When their current month was last read successfully.
+  syncedAt   DateTime?
+}
+
+/// One day of one employee. `items` are the HRMS's own words; the day's state is computed when read (lib/hrms/day.js).
+model HrmsDay {
+  id         String    @id @default(cuid())
+  employeeId String
+  date       DateTime  @db.Date
+  inAt       DateTime?
+  outAt      DateTime?
+  items      String[]
+  updatedAt  DateTime  @updatedAt
+
+  @@unique([employeeId, date])
+  @@index([date])
 }
 
 // ── POP maintenance (spec docs/superpowers/specs/2026-11-27-technicians-03-pop-maintenance-design.md) ──
