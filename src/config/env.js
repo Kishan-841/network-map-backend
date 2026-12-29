@@ -99,6 +99,15 @@ export const env = {
     password: process.env.NETWORK_ALERTS_PASSWORD,
     sync: String(process.env.NETWORK_ALERTS_SYNC ?? '').trim().toLowerCase() !== 'off',
   },
+  // The HRMS (attendance, spec 2026-12-29): a view-only LOGIN. Company, user or password unset = feature off;
+  // deliberately NOT required. HRMS_SYNC=off stops the background copy ("Sync now" still works).
+  hrms: {
+    url: (process.env.HRMS_URL || 'http://103.239.87.4').replace(/\/+$/, ''),
+    company: process.env.HRMS_COMPANY,
+    username: process.env.HRMS_USER,
+    password: process.env.HRMS_PASSWORD,
+    sync: String(process.env.HRMS_SYNC ?? '').trim().toLowerCase() !== 'off',
+  },
   // Synnefo billing admin (customer fetch by zone, spec 2026-10-22). All three
   // unset = feature off; deliberately NOT required.
   synnefo: {

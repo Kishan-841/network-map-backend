@@ -3,6 +3,7 @@ import { istDay } from '../../lib/attendance.js'
 import { getPush } from '../../lib/push/index.js'
 import { alertPlan, alertText, silenceOf } from '../../lib/tracking-alerts.js'
 import { TRACKED_ROLES } from './tracking.service.js'
+import { openHrmsDays } from './hrms-open-day.js'
 
 /**
  * GPS-off / silent-person notifications (owner, 30 Nov 2026; sales executives 18 Dec; team leaders and
@@ -14,16 +15,19 @@ export const CHANNEL = 'alerts'
 const IST_MS = (5 * 60 + 30) * 60_000
 
 /**
- * Tracked people (technicians, sales executives, team leaders, area heads) whose day is open today, with their latest point.
+ * Tracked people (technicians, sales executives, team leaders, area heads) whose day is open today — punched in and
+ * not out, in the HRMS (29 Dec 2026) — with their latest point.
  * `roles` narrows it: the web Today page asks for technicians only.
  */
 export async function openTrackedDays(now, where = {}, roles = TRACKED_ROLES) {
   const today = istDay(now)
   const dayStart = new Date(Date.parse(`${today}T00:00:00Z`) - IST_MS)
-  const days = await prisma.attendanceDay.findMany({
-    where: { date: new Date(today), startedAt: { not: null }, endedAt: null, user: { role: { in: roles }, isActive: true, ...where } },
-    select: { startedAt: true, endedAt: true, user: { select: { id: true, name: true, role: true, managerId: true, teamLeaderId: true } } },
+  const users = await prisma.user.findMany({
+    where: { AND: [where, { role: { in: roles }, isActive: true, employeeId: { not: null } }] },
+    select: { id: true, name: true, role: true, managerId: true, teamLeaderId: true, employeeId: true },
   })
+  const open = await openHrmsDays(users.map((u) => u.employeeId), now)
+  const days = users.flatMap(({ employeeId, ...user }) => (open.has(employeeId) ? [{ startedAt: open.get(employeeId), endedAt: null, user }] : []))
   const ids = days.map((d) => d.user.id)
   const lasts = ids.length
     ? await prisma.locationPoint.findMany({ where: { userId: { in: ids }, at: { gte: dayStart } }, distinct: ['userId'], orderBy: [{ userId: 'asc' }, { at: 'desc' }], select: { userId: true, at: true } })
@@ -84,7 +88,7 @@ export function createTrackingAlerts({ push = getPush(), now = () => new Date() 
         const plan = alertPlan(alert, s.since, t)
         if (!plan.technician && !plan.areaHead) continue
         const gpsOff = (await prisma.trackingEvent.count({ where: { userId: r.user.id, kind: 'GPS_OFF', at: { gt: s.since } } })) > 0
-        const text = alertText({ name: r.user.name, since: s.since, gpsOff })
+        const text = alertText({ name: r.user.name, since: s.since, gpsOff, notRecording: +s.since === +r.day.startedAt })
         const data = { kind: 'tracking-silent', userId: r.user.id }
         let techTold = false
         let headTold = false

@@ -2,6 +2,7 @@ import { ApiError } from '../../lib/api-error.js'
 import { prisma } from '../../lib/prisma.js'
 import { istDay } from '../../lib/attendance.js'
 import { summarize } from '../../lib/tracking.js'
+import { hrmsDayOpen } from './hrms-open-day.js'
 
 /**
  * Technician tracking (part 7, spec docs/superpowers/specs/2026-11-30-technicians-07-tracking-design.md).
@@ -119,7 +120,7 @@ export function createTrackingService({ now = () => new Date() } = {}) {
       ])
       const days = [...new Set([...okPoints, ...okEvents].map((x) => istDay(x.at)))]
       for (const day of days) await recomputeDay(actor.id, day)
-      return { saved: p.count, skipped, days }
+      return { saved: p.count, skipped, days, dayOpen: await hrmsDayOpen(actor.id, now()) }
     },
 
     /** Each person this actor follows, with their role, team, last point and today's summary. */

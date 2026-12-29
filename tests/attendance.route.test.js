@@ -4,109 +4,89 @@ import jwt from 'jsonwebtoken'
 import { createApp } from '../src/app.js'
 import { env } from '../src/config/env.js'
 import { prisma } from '../src/lib/prisma.js'
+import { istDay } from '../src/lib/attendance.js'
+import { attendanceRepository } from '../src/modules/attendance/attendance.repository.js'
+import { createAttendanceService } from '../src/modules/attendance/attendance.service.js'
 
-// Part 2 API (spec docs/superpowers/specs/2026-11-27-technicians-02-attendance-design.md).
+// Attendance as the HRMS has it (spec docs/superpowers/specs/2026-12-29-hrms-attendance-design.md).
 const app = createApp()
 const S = `att-${Date.now()}`
 const IDS = {
   admin: `${S}-admin`, head: `${S}-head`, tech: `${S}-tech`, otherTech: `${S}-tech2`, otherHead: `${S}-head2`,
   sm: `${S}-sm`, tl: `${S}-tl`, se: `${S}-se`, otherSe: `${S}-se2`,
 }
+const EMP = { tech: `${S}E1`, se: `${S}E2`, tl: `${S}E3`, otherSe: `${S}E4` }
 const as = (id) => ['Authorization', `Bearer ${jwt.sign({ sub: id }, env.jwtSecret, { audience: 'staff', expiresIn: '1h' })}`]
-// A link to one of OUR uploads (whichever storage driver the dev env uses).
-const base = () => (env.storageDriver === 'r2' ? env.r2.publicUrl : `${env.appUrl}/uploads`)
-const ours = (k, owner = IDS.se) => `${base()}/attendance/${owner}/2026/11/${k}.jpg`
-const proof = (k, owner) => ({ latitude: 18.52, longitude: 73.85, photoUrl: ours(k, owner) })
-const PAST = '2026-11-02' // a Monday
+const get = (path, who, query = {}) => request(app).get(`/api/v1/attendance/${path}`).query(query).set(...as(who))
+const TODAY = istDay(new Date())
+const PAST = '2026-11-02'
 const MONTH = '2026-11'
-// The weekly-off setting is one shared row: keep whatever the dev DB had and put it back.
-let savedSetting = null
 
 beforeAll(async () => {
-  savedSetting = await prisma.attendanceSetting.findUnique({ where: { id: 'default' } })
   const user = (id, role, extra = {}) => prisma.user.create({ data: { id, name: id, email: `${id}@t.local`, passwordHash: 'x', role, ...extra } })
   await user(IDS.admin, 'ADMIN')
   await user(IDS.head, 'AREA_HEAD')
   await user(IDS.otherHead, 'AREA_HEAD')
-  await user(IDS.tech, 'TECHNICIAN', { managerId: IDS.head })
+  await user(IDS.tech, 'TECHNICIAN', { managerId: IDS.head, employeeId: EMP.tech })
   await user(IDS.otherTech, 'TECHNICIAN', { managerId: IDS.otherHead })
   await user(IDS.sm, 'SALES_MANAGER')
-  await user(IDS.tl, 'TEAM_LEADER', { managerId: IDS.sm })
-  await user(IDS.se, 'SALES_EXECUTIVE', { managerId: IDS.sm, teamLeaderId: IDS.tl })
-  await user(IDS.otherSe, 'SALES_EXECUTIVE')
-  // A past day for the technician: started late, ended on time.
-  await prisma.attendanceDay.create({
-    data: { userId: IDS.tech, date: new Date(`${PAST}T00:00:00Z`), startedAt: new Date(`${PAST}T10:20:00+05:30`), endedAt: new Date(`${PAST}T18:05:00+05:30`), startLat: 1, startLng: 1, endLat: 1, endLng: 1 },
-  })
+  await user(IDS.tl, 'TEAM_LEADER', { managerId: IDS.sm, employeeId: EMP.tl })
+  await user(IDS.se, 'SALES_EXECUTIVE', { managerId: IDS.sm, teamLeaderId: IDS.tl, employeeId: EMP.se })
+  await user(IDS.otherSe, 'SALES_EXECUTIVE', { employeeId: EMP.otherSe })
+  const at = (d, t) => new Date(`${d}T${t}:00+05:30`)
+  const hrmsDay = (employeeId, date, items, inAt = null, outAt = null) => prisma.hrmsDay.create({ data: { employeeId, date: new Date(date), items, inAt, outAt } })
+  await hrmsDay(EMP.tech, PAST, ['In:10:20 AM', 'Out:06:05 PM', 'InOut:P', 'l_t_m_k:Late Mark'], at(PAST, '10:20'), at(PAST, '18:05'))
+  await hrmsDay(EMP.tech, '2026-11-03', ['InOut:A'])
+  await hrmsDay(EMP.tech, '2026-11-04', ['Leave:PL [SUBMIT]', 'InOut:A'])
+  await hrmsDay(EMP.tech, TODAY, ['In:12:01 AM', 'InOut:ABSHD'], at(TODAY, '00:01'))
+  await prisma.hrmsPerson.create({ data: { employeeId: EMP.tech, found: true, name: 'Name In Hrms', syncedAt: new Date() } })
+  await prisma.hrmsPerson.create({ data: { employeeId: EMP.tl, found: false, syncedAt: new Date() } })
+  await prisma.hrmsPerson.create({ data: { employeeId: EMP.otherSe, found: true, name: 'Gone', leftOn: new Date('2025-12-31'), syncedAt: new Date() } })
 })
 
 afterAll(async () => {
   const ids = Object.values(IDS)
-  await prisma.attendanceDay.deleteMany({ where: { userId: { in: ids } } })
-  await prisma.attendanceHoliday.deleteMany({ where: { name: { startsWith: S } } })
-  if (savedSetting) await prisma.attendanceSetting.update({ where: { id: 'default' }, data: { weeklyOff: savedSetting.weeklyOff } })
-  else await prisma.attendanceSetting.deleteMany({ where: { id: 'default' } })
+  await prisma.hrmsDay.deleteMany({ where: { employeeId: { startsWith: S } } })
+  await prisma.hrmsPerson.deleteMany({ where: { employeeId: { startsWith: S } } })
   await prisma.systemLog.deleteMany({ where: { userId: { in: ids } } })
   await prisma.user.deleteMany({ where: { id: { in: [IDS.tech, IDS.otherTech, IDS.se] } } })
   await prisma.user.deleteMany({ where: { id: { in: ids } } })
   await prisma.$disconnect()
 })
 
-describe('Start / End day', () => {
-  it('needs an attendance role', async () => {
-    expect((await request(app).post('/api/v1/attendance/start').set(...as(IDS.admin)).send(proof('a'))).status).toBe(403)
-    expect((await request(app).post('/api/v1/attendance/start').set(...as(IDS.sm)).send(proof('a'))).status).toBe(403)
-  })
-  it('needs a location and one of our own uploaded photos', async () => {
-    const t = as(IDS.se)
-    expect((await request(app).post('/api/v1/attendance/start').set(...t).send({ photoUrl: ours('x') })).status).toBe(400)
-    expect((await request(app).post('/api/v1/attendance/start').set(...t).send({ ...proof('x'), photoUrl: 'https://evil.example/x.jpg' })).status).toBe(400)
-  })
-  it('a selfie must be YOUR attendance upload — not any file in our storage (security review)', async () => {
-    const t = as(IDS.se)
-    const someoneElse = proof('x', IDS.tech)
-    expect((await request(app).post('/api/v1/attendance/start').set(...t).send(someoneElse)).status).toBe(400)
-    const otherUpload = { ...proof('x'), photoUrl: `${base()}/2026/11/cheque.jpg` }
-    expect((await request(app).post('/api/v1/attendance/start').set(...t).send(otherUpload)).status).toBe(400)
-  })
-  it('the selfie upload route needs an attendance role and a file', async () => {
-    expect((await request(app).post('/api/v1/attendance/selfie').set(...as(IDS.admin))).status).toBe(403)
-    expect((await request(app).post('/api/v1/attendance/selfie').set(...as(IDS.se))).status).toBe(400)
-  })
-  it("can't end before starting", async () => {
-    expect((await request(app).post('/api/v1/attendance/end').set(...as(IDS.se)).send(proof('e'))).status).toBe(400)
-  })
-  it('starts once, ends once', async () => {
-    const t = as(IDS.se)
-    const start = await request(app).post('/api/v1/attendance/start').set(...t).send(proof('s1'))
-    expect(start.status).toBe(201)
-    expect(start.body.data.startedAt).toBeTruthy()
-    expect((await request(app).post('/api/v1/attendance/start').set(...t).send(proof('s2'))).status).toBe(409)
-    const end = await request(app).post('/api/v1/attendance/end').set(...t).send(proof('e1'))
-    expect(end.status).toBe(200)
-    expect(end.body.data.endedAt).toBeTruthy()
-    expect((await request(app).post('/api/v1/attendance/end').set(...t).send(proof('e2'))).status).toBe(409)
-  })
-  it('GET today tells the app whether to block and what state the day is in', async () => {
-    const res = await request(app).get('/api/v1/attendance/today').set(...as(IDS.tech))
+describe('my day', () => {
+  it('comes from the HRMS, in the shape older app versions read', async () => {
+    const res = await get('today', IDS.tech)
     expect(res.status).toBe(200)
-    expect(res.body.data).toHaveProperty('needsStart')
-    expect(res.body.data).toHaveProperty('state')
-    expect(res.body.data.record).toBe(null)
-    const done = await request(app).get('/api/v1/attendance/today').set(...as(IDS.se))
-    expect(done.body.data.needsStart).toBe(false)
-    expect(done.body.data.record.endedAt).toBeTruthy()
+    expect(res.body.data).toMatchObject({ state: 'WORKING', problem: null, attendanceRole: true, needsStart: false, endedAt: null, record: { endedAt: null } })
+    expect(res.body.data.record.startedAt).toBe(res.body.data.startedAt)
+    expect(res.body.data.syncedAt).toBeTruthy()
+  })
+  it('says why when it cannot be shown, and never blocks the app', async () => {
+    for (const [who, state] of [[IDS.otherTech, 'NO_ID'], [IDS.se, 'NOT_SYNCED'], [IDS.tl, 'NOT_IN_HRMS'], [IDS.otherSe, 'LEFT']]) {
+      expect((await get('today', who)).body.data, state).toMatchObject({ state, problem: state, record: null, needsStart: false })
+    }
+  })
+  it('a role without attendance gets an empty day', async () => {
+    expect((await get('today', IDS.admin)).body.data).toMatchObject({ attendanceRole: false, problem: null, record: null, needsStart: false })
   })
 })
 
 describe('calendars: who sees whom', () => {
-  const cal = (who, userId) => request(app).get('/api/v1/attendance/calendar').query({ userId, month: MONTH }).set(...as(who))
-  it('everyone sees their own month, with each day computed', async () => {
-    const res = await cal(IDS.tech, IDS.tech)
-    expect(res.status).toBe(200)
-    expect(res.body.data.days).toHaveLength(30)
-    expect(res.body.data.days.find((d) => d.date === PAST)).toMatchObject({ state: 'LATE', late: true, leftEarly: false })
-    expect(res.body.data.days.find((d) => d.date === '2026-11-03').state).toBe('ABSENT')
+  const cal = (who, userId, month = MONTH) => get('calendar', who, { userId, month })
+  it('everyone sees their own month, each day as the HRMS has it', async () => {
+    const { status, body } = await cal(IDS.tech, IDS.tech)
+    expect(status).toBe(200)
+    const day = (d) => body.data.days.find((x) => x.date === d)
+    expect(body.data).toMatchObject({ problem: null, copied: true, user: { employeeId: EMP.tech } })
+    expect(body.data.days).toHaveLength(30)
+    expect(day(PAST)).toMatchObject({ state: 'LATE', late: true, leftEarly: false })
+    expect(day('2026-11-03').state).toBe('ABSENT')
+    expect(day('2026-11-04')).toMatchObject({ state: 'LEAVE_REQUESTED', notes: ['Leave (PL) requested'] })
+    expect(day('2026-11-05').state).toBe('NONE')
+  })
+  it('a month that was never copied says so', async () => {
+    expect((await cal(IDS.tech, IDS.tech, '2026-05')).body.data.copied).toBe(false)
   })
   it('an area head sees their own technicians only', async () => {
     expect((await cal(IDS.head, IDS.tech)).status).toBe(200)
@@ -117,52 +97,55 @@ describe('calendars: who sees whom', () => {
     expect((await cal(IDS.tl, IDS.otherSe)).status).toBe(404)
     expect((await cal(IDS.sm, IDS.tl)).status).toBe(200)
     expect((await cal(IDS.sm, IDS.se)).status).toBe(200)
-    expect((await cal(IDS.admin, IDS.otherTech)).status).toBe(200)
+    expect((await cal(IDS.admin, IDS.otherTech)).body.data.problem).toBe('NO_ID')
   })
   it("a technician can't see someone else's calendar", async () => {
     expect((await cal(IDS.tech, IDS.otherTech)).status).toBe(404)
   })
-  it('the team view lists the people I may see, for one day', async () => {
-    const res = await request(app).get('/api/v1/attendance/team').query({ date: PAST }).set(...as(IDS.head))
-    expect(res.status).toBe(200)
-    expect(res.body.data.rows.map((r) => r.user.id)).toEqual([IDS.tech])
-    expect(res.body.data.rows[0]).toMatchObject({ state: 'LATE' })
+})
+
+describe('the team', () => {
+  it('lists the people I may see for one day; only the admin sees the HRMS name', async () => {
+    const res = await get('team', IDS.head, { date: PAST })
+    expect(res.body.data.rows).toHaveLength(1)
+    expect(res.body.data.rows[0]).toMatchObject({ user: { id: IDS.tech, employeeId: EMP.tech }, state: 'LATE', problem: null })
+    expect(res.body.data.rows[0].user).not.toHaveProperty('hrmsName')
+    const all = (await get('team', IDS.admin, { date: PAST })).body.data.rows
+    expect(all.find((r) => r.user.id === IDS.tech).user.hrmsName).toBe('Name In Hrms')
+    expect(all.find((r) => r.user.id === IDS.otherTech).state).toBe('NO_ID')
+  })
+  it('a technician has no team', async () => {
+    expect((await get('team', IDS.tech)).status).toBe(403)
   })
 })
 
-describe('marking a day', () => {
-  const mark = (who, body) => request(app).put('/api/v1/attendance/override').set(...as(who)).send(body)
-  it('needs a reason, and only the right manager may do it', async () => {
-    expect((await mark(IDS.head, { userId: IDS.tech, date: '2026-11-03', status: 'PRESENT' })).status).toBe(400)
-    expect((await mark(IDS.head, { userId: IDS.otherTech, date: '2026-11-03', status: 'PRESENT', reason: 'x' })).status).toBe(404)
-    expect((await mark(IDS.sm, { userId: IDS.se, date: '2026-11-03', status: 'PRESENT', reason: 'x' })).status).toBe(403)
-    expect((await mark(IDS.tech, { userId: IDS.tech, date: '2026-11-03', status: 'PRESENT', reason: 'x' })).status).toBe(403)
-  })
-  it('an area head marks a forgotten day present; it shows as marked, with who and why', async () => {
-    const res = await mark(IDS.head, { userId: IDS.tech, date: '2026-11-03', status: 'PRESENT', reason: 'Was at the POP, phone dead' })
-    expect(res.status).toBe(200)
-    const day = (await request(app).get('/api/v1/attendance/calendar').query({ userId: IDS.tech, month: MONTH }).set(...as(IDS.tech))).body.data.days.find((d) => d.date === '2026-11-03')
-    expect(day).toMatchObject({ state: 'MARKED_PRESENT', overrideReason: 'Was at the POP, phone dead', overrideBy: { id: IDS.head } })
-  })
-  it('a team leader and the admin may mark too; null clears a mark', async () => {
-    expect((await mark(IDS.tl, { userId: IDS.se, date: '2026-11-04', status: 'ABSENT', reason: 'Not on the field' })).status).toBe(200)
-    expect((await mark(IDS.admin, { userId: IDS.se, date: '2026-11-04', status: null, reason: 'Cleared' })).status).toBe(200)
+describe('nothing is recorded or marked here any more', () => {
+  it('the old calls answer 410 with where to go', async () => {
+    for (const [method, path] of [['post', 'start'], ['post', 'end'], ['post', 'selfie'], ['put', 'override'], ['put', 'settings'], ['post', 'holidays']]) {
+      const res = await request(app)[method](`/api/v1/attendance/${path}`).set(...as(IDS.admin)).send({})
+      expect(res.status, path).toBe(410)
+      expect(res.body.error.message).toContain('HRMS')
+    }
   })
 })
 
-describe('off days are the admin’s choice', () => {
-  it('only the admin changes holidays and the weekly off', async () => {
-    expect((await request(app).post('/api/v1/attendance/holidays').set(...as(IDS.head)).send({ date: '2026-11-05', name: `${S} x` })).status).toBe(403)
-    expect((await request(app).put('/api/v1/attendance/settings').set(...as(IDS.head)).send({ weeklyOff: [0] })).status).toBe(403)
+describe('the copy, for the admin', () => {
+  it('only the admin sees it or starts it', async () => {
+    expect((await get('sync', IDS.head)).status).toBe(403)
+    expect((await request(app).post('/api/v1/attendance/sync').set(...as(IDS.sm))).status).toBe(403)
+    expect((await get('sync', IDS.admin)).status).toBe(200)
   })
-  it('a holiday and a weekly off change the computed days', async () => {
-    const holiday = await request(app).post('/api/v1/attendance/holidays').set(...as(IDS.admin)).send({ date: '2026-11-05', name: `${S} Bhai Dooj` })
-    expect(holiday.status).toBe(201)
-    expect((await request(app).put('/api/v1/attendance/settings').set(...as(IDS.admin)).send({ weeklyOff: [0] })).status).toBe(200)
-    const days = (await request(app).get('/api/v1/attendance/calendar').query({ userId: IDS.tech, month: MONTH }).set(...as(IDS.tech))).body.data.days
-    expect(days.find((d) => d.date === '2026-11-05')).toMatchObject({ state: 'HOLIDAY', holidayName: `${S} Bhai Dooj` })
-    expect(days.find((d) => d.date === '2026-11-08').state).toBe('OFF') // a Sunday
-    expect((await request(app).delete(`/api/v1/attendance/holidays/${holiday.body.data.id}`).set(...as(IDS.admin))).status).toBe(200)
-    expect((await request(app).get('/api/v1/attendance/settings').set(...as(IDS.tech))).body.data.weeklyOff).toEqual([0])
+  it('is off in tests: a test run can never sign in to the real HRMS', async () => {
+    expect((await get('sync', IDS.admin)).body.data.enabled).toBe(false)
+    expect((await request(app).post('/api/v1/attendance/sync').set(...as(IDS.admin))).status).toBe(503)
+  })
+  it('starts and answers at once', async () => {
+    let ran = 0
+    const sync = { enabled: true, isRunning: () => true, state: async () => null, run: async () => (ran += 1) }
+    expect(await createAttendanceService({ sync }).syncNow()).toEqual({ enabled: true, running: true, lastRunAt: null, lastOkAt: null, lastError: null })
+    expect(ran).toBe(1)
+  })
+  it('the repository has what the service calls', () => {
+    for (const m of ['findUser', 'people', 'hrmsDays', 'hrmsPeople']) expect(typeof attendanceRepository[m]).toBe('function')
   })
 })

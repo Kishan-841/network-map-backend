@@ -211,3 +211,22 @@ describe('90-day sweep', () => {
     expect(await prisma.trackingDay.count({ where: { userId: IDS.tech2 } })).toBe(1)
   })
 })
+
+describe('the phone is told when the day is over (HRMS, 29 Dec 2026)', () => {
+  const EMP = `${S}-emp`
+  const upload = async () => (await request(app).post('/api/v1/tracking/points').set(...as(IDS.tech)).send({ points: [] })).body.data.dayOpen
+  const today = () => new Date(new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10))
+  afterAll(async () => {
+    await prisma.user.updateMany({ where: { id: IDS.tech }, data: { employeeId: null } })
+    await prisma.hrmsDay.deleteMany({ where: { employeeId: EMP } })
+  })
+  it('unknown without an employee ID or a punch; open at work; closed after punching out', async () => {
+    expect(await upload()).toBe(null)
+    await prisma.user.update({ where: { id: IDS.tech }, data: { employeeId: EMP } })
+    expect(await upload()).toBe(null)
+    await prisma.hrmsDay.create({ data: { employeeId: EMP, date: today(), items: [], inAt: new Date() } })
+    expect(await upload()).toBe(true)
+    await prisma.hrmsDay.updateMany({ where: { employeeId: EMP }, data: { outAt: new Date() } })
+    expect(await upload()).toBe(false)
+  })
+})
