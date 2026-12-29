@@ -19,7 +19,7 @@ export const attendanceRepository = {
   findUser: (id) => prisma.user.findUnique({ where: { id }, select: { ...PERSON, managerId: true, teamLeaderId: true, isActive: true } }),
   /** Active people in the attendance roles, optionally limited to ids. */
   people: (roles, where = {}) =>
-    prisma.user.findMany({ where: { role: { in: roles }, isActive: true, ...where }, select: PERSON, orderBy: { name: 'asc' } }),
+    prisma.user.findMany({ where: { role: { in: roles }, isActive: true, ...where }, select: { ...PERSON, employeeId: true }, orderBy: { name: 'asc' } }),
   holidays: (from, to) =>
     prisma.attendanceHoliday.findMany({ where: { ...(from && { date: { gte: asDate(from), lte: asDate(to) } }) }, orderBy: { date: 'asc' } }),
   addHoliday: (day, name) => prisma.attendanceHoliday.create({ data: { date: asDate(day), name } }),
