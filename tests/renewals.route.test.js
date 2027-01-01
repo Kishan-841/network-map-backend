@@ -31,7 +31,7 @@ const lead = (key, over = {}) =>
   prisma.renewalLead.create({
     data: {
       username: `${S}-${key}`, name: `${S} ${key}`, mobile: '9822000000', address: 'Flat 1', zoneName: zA.name, zoneId: zA.id,
-      buildingText: 'Sai Heights', planName: 'X_100MBPS_6M', planExpiresAt: new Date(now - 10 * DAY), synnefoStatus: 'Deactive',
+      buildingText: 'Sai Heights', planName: 'X_100MBPS_6M', planExpiresAt: new Date(now - 10 * DAY), synnefoStatus: 'Deactive', category: 'Service Issue',
       lastSyncedAt: new Date(), ...over,
     },
   })
@@ -53,6 +53,9 @@ async function freshLeads() {
   // Disabled in Synnefo: never listed (owner, 19 Dec 2026); Deactivated spelling still is.
   L.disabled = await lead('disabled', { synnefoStatus: 'Disabled' })
   L.disabledMine = await lead('disabledmine', { synnefoStatus: 'Disabled', ownerId: IDS.techA, callStatus: 'READY_TO_RENEW' })
+  // In no category we call (or fetched before categories existed): never listed (owner, 1 Jan 2027).
+  L.noCategory = await lead('nocategory', { category: null })
+  L.otherCategory = await lead('othercategory', { category: 'Do Not Call', ownerId: IDS.techA })
   L.deactivated = await lead('deactivated', { synnefoStatus: 'DEACTIVATED' }) // the sync stores Synnefo's text trimmed
 }
 
@@ -107,7 +110,7 @@ describe('GET /renewals — views, scope, counts', () => {
     const row = res.body.data.rows.find((r) => r.id === L.laterFuture.id)
     expect(Object.keys(row).sort()).toEqual(
       [
-        'id', 'name', 'mobile', 'address', 'zoneName', 'buildingText', 'planName', 'planAmount', 'planExpiresAt', 'daysSinceExpiry',
+        'id', 'name', 'mobile', 'address', 'zoneName', 'category', 'buildingText', 'planName', 'planAmount', 'planExpiresAt', 'daysSinceExpiry',
         'callStatus', 'callbackAt', 'note', 'statusUpdatedAt', 'owner', 'canCall', 'canRelease', 'renewedAt',
       ].sort(),
     )

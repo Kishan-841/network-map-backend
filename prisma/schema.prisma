@@ -2243,6 +2243,8 @@ model RenewalLead {
   planAmount        Decimal?           @db.Decimal(10, 2)
   planExpiresAt     DateTime
   synnefoStatus     String
+  /// Synnefo's "Deactivation category" (lib/renewals.js CALL_CATEGORIES); null = in none we call, so not listed.
+  category          String?
   ownerId           String?
   owner             User?              @relation("RenewalLeadOwner", fields: [ownerId], references: [id], onDelete: SetNull)
   claimedAt         DateTime?
