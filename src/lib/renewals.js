@@ -9,11 +9,29 @@ import { istDay } from './visit-plan.js'
 /** "Not renewed in the last five months" (owner, 19 Dec 2026). */
 export const RENEWAL_WINDOW_DAYS = 150
 const DAY_MS = 86_400_000
+/**
+ * The only Synnefo "Deactivation categories" fetched and shown (owner, 1 Jan 2027), spelled exactly as on Synnefo's
+ * dashboard. To add or drop one, change this list; the next sync does the rest.
+ */
+export const CALL_CATEGORIES = ['Not Contacted', 'Service Issue', 'Wrong number', 'Not Responding (Multiple Attempts)']
 const istMidnight = (day) => new Date(`${day}T00:00:00+05:30`)
 
 /** IST midnight of the IST day 150 days before `now`'s IST day. */
 export function windowStart(now = new Date()) {
   return istMidnight(istDay(new Date(now.getTime() - RENEWAL_WINDOW_DAYS * DAY_MS)))
+}
+
+/** The expiry months ('YYYY-MM', IST) the window touches, oldest first. */
+export function windowMonths(now = new Date()) {
+  const last = istDay(now).slice(0, 7)
+  const out = []
+  let [y, m] = istDay(windowStart(now)).split('-').map(Number)
+  for (;;) {
+    const month = `${y}-${String(m).padStart(2, '0')}`
+    out.push(month)
+    if (month >= last) return out
+    if (++m > 12) [y, m] = [y + 1, 1]
+  }
 }
 
 /** Expired (≤ now) and on or after the window start. */
@@ -49,6 +67,7 @@ export function toLeadFields(gridRow, index) {
     planName: f.planName,
     planExpiresAt: f.planExpiresAt,
     synnefoStatus: f.status ?? '',
+    category: gridRow.category ?? null,
   }
 }
 

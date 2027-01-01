@@ -58,8 +58,8 @@ if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test') {
   console.log(`Synnefo customer pull: on${nightlyPull ? ' (nightly 03:00 IST)' : ' (Fetch now only — CUSTOMER_SYNC=off)'}`)
 }
 
-// Renewal calls (spec 2026-12-19-renewal-calls-design): non-Active customers whose plan expired in the last 150 days,
-// nightly at 04:30 IST (after the 03:00 customer pull, whose Active list tells who renewed); ADMIN "Sync now" any time.
+// Renewal calls (spec 2026-12-19-renewal-calls-design): customers in our Synnefo deactivation
+// categories whose plan expired in the last 150 days, nightly at 04:30 IST (after the 03:00 customer pull, whose Active list tells who renewed); ADMIN "Sync now" any time.
 // RENEWAL_SYNC=off or CUSTOMER_SYNC=off disables the nightly run.
 let nightlyRenewals = null
 if (getSynnefoClient().enabled && process.env.NODE_ENV !== 'test' && process.env.RENEWAL_SYNC !== 'off' && process.env.CUSTOMER_SYNC !== 'off') {

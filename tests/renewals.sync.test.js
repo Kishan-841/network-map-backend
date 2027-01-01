@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
 import { prisma } from '../src/lib/prisma.js'
-import { createRenewalSync, LAPSED_STATUS } from '../src/modules/renewals/renewal-sync.js'
+import { CALL_CATEGORIES, windowMonths } from '../src/lib/renewals.js'
+import { createRenewalSync } from '../src/modules/renewals/renewal-sync.js'
 import { SynnefoLoginError, SynnefoRequestError } from '../src/lib/synnefo/errors.js'
 
-// Spec 2026-12-19-renewal-calls-design, "Sync": non-Active customers whose plan expired in the last 150 days.
+// Spec 2026-12-19-renewal-calls-design, "Sync", and 1 Jan 2027: only our deactivation categories.
 const S = `rnsync-${Date.now()}`
 const DAY = 86_400_000
 const NOW = new Date()
@@ -15,26 +16,26 @@ let zone
 const grid = (u, over = {}) => ({
   'Sr.no': '1', Username: `${S}-${u}`, Name: `Name ${u}`, 'Mobile No': '+91 98220 12345', 'Installation Address': 'Flat 4',
   'Zone Name': zone.name.toUpperCase(), 'Building Name': 'Sai Heights', 'Plan Name': 'P_6M', 'Expiry Date': dmy(NOW.getTime() - 10 * DAY),
-  Status: 'Deactive', ...over,
+  Status: 'Deactive', category: 'Not Contacted', ...over,
 })
 
-/** A fake client serving `rows` 25 a page; `totals` overrides the total a page reports. */
-function fakeClient(rows, { totals = {}, fail } = {}) {
+/** A fake client: everything sits in the newest month of the window; `complete: false` = Synnefo moved during the read. */
+function fakeClient(rows, { complete = true, fail } = {}) {
   const calls = []
   return {
     calls,
     reset() { calls.push('reset') },
-    async fetchStatusPage({ page, status }) {
-      calls.push({ page, status })
+    async fetchDeactivatedMonth({ month, categories }) {
+      calls.push({ month, categories })
       if (fail) throw fail
-      return { total: totals[page] ?? rows.length, rows: rows.slice((page - 1) * 25, page * 25) }
+      return month === windowMonths(NOW).at(-1) ? { rows, complete } : { rows: [], complete: true }
     },
   }
 }
 const sync = (client, over = {}) =>
   createRenewalSync({ client, now: () => NOW, scope: { username: { startsWith: S } }, recordLog: () => {}, ...over })
 const leads = () => prisma.renewalLead.findMany({ where: { username: { startsWith: S } }, orderBy: { username: 'asc' } })
-const base = () => ({ mobile: '1', planExpiresAt: new Date(NOW.getTime() - 10 * DAY), synnefoStatus: 'Deactive', lastSyncedAt: new Date(0) })
+const base = () => ({ mobile: '1', planExpiresAt: new Date(NOW.getTime() - 10 * DAY), synnefoStatus: 'Deactive', category: 'Not Contacted', lastSyncedAt: new Date(0) })
 
 beforeAll(async () => {
   zone = await prisma.zone.create({ data: { name: `${S}-zone`, city: 'Nowhere' } })
@@ -52,7 +53,7 @@ afterAll(async () => {
 })
 
 describe('renewal sync', () => {
-  it('reads every page of the non-Active filter and creates leads only for expiries in the window', async () => {
+  it('reads our categories for every month of the window and creates leads only for expiries in the window', async () => {
     const rows = [
       grid('a'),
       grid('old', { 'Expiry Date': dmy(NOW.getTime() - 200 * DAY) }),
@@ -63,13 +64,13 @@ describe('renewal sync', () => {
     ]
     const client = fakeClient(rows)
     const out = await sync(client).runOnce()
-    expect(client.calls.map((c) => c.page)).toEqual([1, 2])
-    expect(client.calls.every((c) => c.status === LAPSED_STATUS)).toBe(true)
+    expect(client.calls.map((c) => c.month)).toEqual(windowMonths(NOW))
+    expect(client.calls.every((c) => c.categories === CALL_CATEGORIES)).toBe(true)
     expect(out).toMatchObject({ status: 'DONE', read: 35, inWindow: 32, created: 32, updated: 0, renewed: 0 })
     const stored = await leads()
     expect(stored).toHaveLength(32)
     const a = stored.find((l) => l.username === `${S}-a`)
-    expect(a).toMatchObject({ name: 'Name a', mobile: '9822012345', zoneId: zone.id, buildingText: 'Sai Heights', synnefoStatus: 'Deactive', ownerId: null, callStatus: null })
+    expect(a).toMatchObject({ name: 'Name a', mobile: '9822012345', zoneId: zone.id, buildingText: 'Sai Heights', synnefoStatus: 'Deactive', category: 'Not Contacted', ownerId: null, callStatus: null })
     expect(stored.find((l) => l.username === `${S}-nozone`)).toMatchObject({ zoneName: 'FREE ZONE', zoneId: null })
   })
 
@@ -141,11 +142,36 @@ describe('renewal sync', () => {
     expect(await prisma.renewalLeadEvent.count({ where: { leadId: a.id } })).toBe(0)
   })
 
+  it('a customer who left our categories goes off the list, keeping call fields; back in one → listed again', async () => {
+    await prisma.renewalLead.create({ data: { ...base(), username: `${S}-left`, name: 'L', ownerId: `${S}-tech`, callStatus: 'NOT_REACHABLE' } })
+    const of = async () => (await leads()).find((l) => l.username === `${S}-left`)
+    expect(await sync(fakeClient([grid('a')])).runOnce()).toMatchObject({ delisted: 1, renewed: 0 })
+    expect(await of()).toMatchObject({ category: null, ownerId: `${S}-tech`, callStatus: 'NOT_REACHABLE' })
+    expect(await sync(fakeClient([grid('a')])).runOnce()).toMatchObject({ delisted: 0 })
+    await sync(fakeClient([grid('a'), grid('left', { category: 'Service Issue' })])).runOnce()
+    expect(await of()).toMatchObject({ category: 'Service Issue', callStatus: 'NOT_REACHABLE' })
+  })
+
+  it('a moving or empty read takes nobody off the list', async () => {
+    await prisma.renewalLead.create({ data: { ...base(), username: `${S}-left`, name: 'L' } })
+    expect((await sync(fakeClient([grid('a')], { complete: false })).runOnce()).delistSkipped).toMatch(/changed during/)
+    expect((await sync(fakeClient([])).runOnce()).delistSkipped).toMatch(/nobody at all/)
+    expect((await leads()).every((l) => l.category === 'Not Contacted')).toBe(true)
+  })
+
+  it('an Active customer row with the lapsed plan\'s own expiry is a stale copy, not a renewal', async () => {
+    const b = base()
+    for (const u of ['same', 'later']) await prisma.renewalLead.create({ data: { ...b, username: `${S}-${u}`, name: u } })
+    await prisma.customer.create({ data: { username: `${S}-same`, name: 's', mobile: '1', planExpiresAt: b.planExpiresAt } })
+    await prisma.customer.create({ data: { username: `${S}-later`, name: 'l', mobile: '1', planExpiresAt: new Date(NOW.getTime() + 30 * DAY) } })
+    expect(await sync(fakeClient([grid('a')])).runOnce()).toMatchObject({ renewed: 1, delisted: 1 })
+  })
+
   it('a moving read still writes but marks nobody renewed', async () => {
     await prisma.renewalLead.create({ data: { ...base(), username: `${S}-back`, name: 'Back' } })
     await prisma.customer.create({ data: { username: `${S}-back`, name: 'Back', mobile: '1' } })
     const rows = Array.from({ length: 30 }, (_, i) => grid(`m${i}`))
-    const out = await sync(fakeClient(rows, { totals: { 2: 31 } })).runOnce()
+    const out = await sync(fakeClient(rows, { complete: false })).runOnce()
     expect(out).toMatchObject({ status: 'DONE', created: 30, renewed: 0 })
     expect(out.renewedSkipped).toMatch(/changed during the read/)
   })
@@ -172,13 +198,13 @@ describe('renewal sync', () => {
     const client = fakeClient([], { fail: new SynnefoRequestError() })
     const out = await sync(client).runOnce()
     expect(out).toMatchObject({ status: 'FAILED', error: 'Synnefo did not respond' })
-    expect(client.calls.filter((c) => c.page)).toHaveLength(3)
+    expect(client.calls.filter((c) => c.month)).toHaveLength(3)
   })
 
   it('start(): one run at a time, answers the last summary', async () => {
     let release
     const gate = new Promise((r) => { release = r })
-    const client = { reset() {}, fetchStatusPage: async () => { await gate; return { total: 0, rows: [] } } }
+    const client = { reset() {}, fetchDeactivatedMonth: async () => { await gate; return { rows: [], complete: true } } }
     const s = sync(client, { enabled: true })
     expect(s.start()).toMatchObject({ started: true, running: true, lastRun: null })
     expect(s.start()).toMatchObject({ started: false, running: true })

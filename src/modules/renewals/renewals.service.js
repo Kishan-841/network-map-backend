@@ -1,6 +1,6 @@
 import { prisma as realPrisma } from '../../lib/prisma.js'
 import { ApiError } from '../../lib/api-error.js'
-import { DEACTIVE_TEXTS, daysSinceExpiry, windowStart } from '../../lib/renewals.js'
+import { CALL_CATEGORIES, DEACTIVE_TEXTS, daysSinceExpiry, windowStart } from '../../lib/renewals.js'
 
 /**
  * Renewal calls (spec docs/superpowers/specs/2026-12-19-renewal-calls-design.md). One caller per customer: a claim is
@@ -30,9 +30,10 @@ export function renewalScope(actor) {
 
 /** The view's filter (without scope). Not-renewed views list only expiries inside the 150-day window. */
 export function viewWhere(view, actor, now = new Date()) {
+  // Only customers in one of our Synnefo deactivation categories (owner, 1 Jan 2027); the sync clears it when they leave.
   // Only Deactive customers are called (owner, 19 Dec 2026): a lead Synnefo now shows as Disabled is not listed.
   const deactive = { OR: DEACTIVE_TEXTS.map((t) => ({ synnefoStatus: { equals: t, mode: 'insensitive' } })) }
-  const win = { planExpiresAt: { gte: windowStart(now), lte: now }, renewedAt: null, AND: [deactive] }
+  const win = { planExpiresAt: { gte: windowStart(now), lte: now }, renewedAt: null, category: { in: CALL_CATEGORIES }, AND: [deactive] }
   switch (view) {
     case 'todo':
       return {
@@ -66,6 +67,7 @@ export function toRow(lead, actor, now = new Date()) {
     mobile: lead.mobile,
     address: lead.address,
     zoneName: lead.zoneName,
+    category: lead.category,
     buildingText: lead.buildingText,
     planName: lead.planName,
     planAmount: lead.planAmount == null ? null : Number(lead.planAmount),

@@ -1,25 +1,22 @@
 import { prisma as realPrisma } from '../../lib/prisma.js'
-import { collectLapsed, inWindow, isDeactive, renewedCap } from '../../lib/renewals.js'
+import { CALL_CATEGORIES, collectLapsed, inWindow, isDeactive, renewedCap, windowMonths } from '../../lib/renewals.js'
 import { SynnefoLayoutError, SynnefoLoginError, SynnefoRequestError } from '../../lib/synnefo/errors.js'
 
 /**
  * Synnefo → RenewalLead (spec docs/superpowers/specs/2026-12-19-renewal-calls-design.md, "Sync").
  *
- * 1. Reads every page of the customer grid filtered to status code `0`. Live finding 19 Dec 2026: the status select is
- *    `1`=Active, `0`=Deactive, `2`=Disabled, and `0` answers every non-Active row (Deactive AND Disabled; 25,041 rows vs
- *    17,058 Active). The grid's `plan_expiry` filter answered HTTP 500 for a `YYYY-MM` value, so the 150-day window is
- *    applied here, from each row's Expiry Date.
- * 2. Upsert by username: a new lead only for a Deactive customer (owner: never Disabled) whose expiry is in the window; a stored lead gets Synnefo's fields refreshed
- *    whatever its expiry (a blank cell never erases). Owner / status / note are never written here, except step 4.
- * 3. A stored, not-yet-renewed lead missing from the read whose username is in our Customer table (which holds only
- *    Synnefo Active customers) is RENEWED. A moving read (total changed, rows slid) or more than `maxRenewed` at once
- *    marks nobody — like the all-customers pull, a short/moving read writes but never mass-changes.
+ * 1. Reads Synnefo's "Deactivation categories" (owner, 1 Jan 2027: only CALL_CATEGORIES), one expiry month at a time for
+ *    the months the 150-day window touches. About 30–50 pages, where the old whole-grid read took ~1,000.
+ * 2. Upsert by username: a new lead only for a Deactive customer whose expiry is in the window; a stored lead gets
+ *    Synnefo's fields refreshed (a blank cell never erases). Owner / status / note are never written here, except step 4.
+ * 3. A stored lead missing from the read: RENEWED when our Customer table (Synnefo's Active customers only) has them with
+ *    a later expiry; otherwise they left our categories → `category` cleared, which takes them off the list (their call
+ *    history stays, and they return if the category does). An incomplete read, or more than `maxRenewed` renewals at
+ *    once, marks nobody; an incomplete or empty read takes nobody off the list.
  * 4. A RENEWED lead seen non-Active again with a later in-window expiry starts fresh: call fields cleared, RELAPSED event.
  *
  * One run at a time. `scope` limits which stored leads a run manages (tests; production: all). Counts only in logs.
  */
-export const LAPSED_STATUS = '0'
-const PAGE_SIZE = 25
 const CHUNK = 1000
 
 class StopRun extends Error {}
@@ -29,7 +26,7 @@ const sameValue = (a, b) => (a instanceof Date || b instanceof Date ? a?.getTime
 const FRESH = {
   renewedAt: null, ownerId: null, claimedAt: null, callStatus: null, callbackAt: null, note: null, statusUpdatedAt: null, statusUpdatedById: null,
 }
-const SYNC_FIELDS = ['name', 'mobile', 'address', 'zoneName', 'zoneId', 'buildingText', 'planName', 'planExpiresAt', 'synnefoStatus']
+const SYNC_FIELDS = ['name', 'mobile', 'address', 'zoneName', 'zoneId', 'buildingText', 'planName', 'planExpiresAt', 'synnefoStatus', 'category']
 
 function chunks(list, size = CHUNK) {
   const out = []
@@ -44,8 +41,7 @@ export function createRenewalSync({
   scope = {},
   recordLog = () => {},
   enabled = Boolean(client?.enabled),
-  timeLimitMs = 2 * 3600_000,
-  maxPages = 2000,
+  timeLimitMs = 30 * 60_000,
   maxConsecutiveErrors = 3,
   maxRenewed = renewedCap,
 } = {}) {
@@ -60,13 +56,13 @@ export function createRenewalSync({
     }
   }
 
-  async function readAll(startedAt) {
+  async function readAll(startedAt, at) {
     let consecutiveErrors = 0
-    async function fetchPage(page) {
+    async function readMonth(month) {
       for (;;) {
         if (Date.now() - startedAt > timeLimitMs) throw new StopRun('Took too long')
         try {
-          const out = await client.fetchStatusPage({ page, status: LAPSED_STATUS })
+          const out = await client.fetchDeactivatedMonth({ month, categories: CALL_CATEGORIES })
           consecutiveErrors = 0
           return out
         } catch (err) {
@@ -81,17 +77,13 @@ export function createRenewalSync({
         }
       }
     }
-    const first = await fetchPage(1)
-    const pages = Math.max(1, Math.ceil(first.total / PAGE_SIZE))
-    if (pages > maxPages) throw new StopRun(`Too many rows in Synnefo (${first.total})`)
-    const rows = [...first.rows]
+    const rows = []
     let moved = false
-    for (let page = 2; page <= pages; page++) {
-      const out = await fetchPage(page)
+    for (const month of windowMonths(at)) {
+      const out = await readMonth(month)
       rows.push(...out.rows)
-      if (out.total !== first.total) moved = true
+      if (!out.complete) moved = true
     }
-    if (rows.length !== first.total) moved = true
     return { rows, moved }
   }
 
@@ -100,10 +92,10 @@ export function createRenewalSync({
     const at = now()
     const summary = {
       status: 'RUNNING', startedAt: at, finishedAt: null, error: null,
-      read: 0, inWindow: 0, disabled: 0, created: 0, updated: 0, renewed: 0, relapsed: 0, renewedSkipped: null,
+      read: 0, inWindow: 0, disabled: 0, created: 0, updated: 0, renewed: 0, relapsed: 0, delisted: 0, renewedSkipped: null, delistSkipped: null,
     }
     try {
-      const { rows, moved: movedRead } = await readAll(startedAt)
+      const { rows, moved: movedRead } = await readAll(startedAt, at)
       const { seen, inWindow: lapsed, breakdown } = collectLapsed(rows, at)
       summary.read = breakdown.read
       summary.inWindow = breakdown.inWindow
@@ -163,11 +155,16 @@ export function createRenewalSync({
 
       // ── 3. Renewed: Active again in Synnefo ──
       const candidates = stored.filter((l) => !l.renewedAt && !seen.has(l.username))
-      const active = new Set()
+      const active = new Map()
       for (const part of chunks(candidates.map((l) => l.username))) {
-        for (const c of await prisma.customer.findMany({ where: { username: { in: part } }, select: { username: true } })) active.add(c.username)
+        for (const c of await prisma.customer.findMany({ where: { username: { in: part } }, select: { username: true, planExpiresAt: true } })) active.set(c.username, c.planExpiresAt)
       }
-      const renew = candidates.filter((l) => active.has(l.username))
+      // Our Customer copy can be a day old: the same expiry as the lead's is the plan that lapsed, not a renewal.
+      const renew = candidates.filter((l) => {
+        if (!active.has(l.username)) return false
+        const expires = active.get(l.username)
+        return expires == null || expires > l.planExpiresAt
+      })
       if (renew.length && moved) {
         summary.renewedSkipped = 'Synnefo changed during the read — nobody marked renewed this time'
       } else if (renew.length > maxRenewed(stored.length)) {
@@ -182,9 +179,22 @@ export function createRenewalSync({
         }
       }
 
+      // ── Left our categories: off the list ──
+      const renewedIds = new Set(renew.map((l) => l.id))
+      const left = candidates.filter((l) => l.category != null && !renewedIds.has(l.id))
+      if (left.length && moved) {
+        summary.delistSkipped = 'Synnefo changed during the read — nobody taken off the list this time'
+      } else if (left.length && !rows.length) {
+        summary.delistSkipped = 'Synnefo listed nobody at all — nobody taken off the list (check Synnefo)'
+      } else {
+        for (const part of chunks(left.map((l) => l.id))) {
+          summary.delisted += (await prisma.renewalLead.updateMany({ where: { id: { in: part } }, data: { category: null } })).count
+        }
+      }
+
       Object.assign(summary, { status: 'DONE', finishedAt: now() })
       log({
-        description: `Renewal leads: ${summary.created} created, ${summary.updated} updated, ${summary.renewed} renewed (${summary.inWindow} in the window)`,
+        description: `Renewal leads: ${summary.created} created, ${summary.updated} updated, ${summary.renewed} renewed, ${summary.delisted} left the categories (${summary.inWindow} to call)`,
         newValue: { ...summary }, status: 'SUCCESS',
       })
     } catch (err) {

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  RENEWAL_WINDOW_DAYS, isDeactive, windowStart, inWindow, daysSinceExpiry, toLeadFields, collectLapsed, renewedCap,
+  RENEWAL_WINDOW_DAYS, isDeactive, windowStart, windowMonths, inWindow, daysSinceExpiry, toLeadFields, collectLapsed, renewedCap,
 } from '../src/lib/renewals.js'
 
 // 19 Dec 2026, 10:00 IST
@@ -27,6 +27,11 @@ describe('renewal window (150 days, IST)', () => {
     expect(inWindow(null, NOW)).toBe(false)
   })
 
+  it('touches every month from its start to now, over a year end too', () => {
+    expect(windowMonths(NOW)).toEqual(['2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12'])
+    expect(windowMonths(new Date('2027-01-01T00:10:00+05:30'))).toEqual(['2026-08', '2026-09', '2026-10', '2026-11', '2026-12', '2027-01'])
+  })
+
   it('counts days since expiry by IST calendar day', () => {
     expect(daysSinceExpiry(new Date('2026-12-18T23:59:00+05:30'), NOW)).toBe(1)
     expect(daysSinceExpiry(new Date('2026-12-19T00:01:00+05:30'), NOW)).toBe(0)
@@ -45,7 +50,7 @@ describe('grid row → lead fields', () => {
     expect(toLeadFields(grid(), 0)).toEqual({
       username: 'asha01', name: 'Asha K', mobile: '9822012345', address: 'Flat 4, Lane 2', zoneName: 'Kothrud',
       buildingText: 'Sai Heights', planName: 'X_100MBPS_6M', planExpiresAt: new Date('2026-11-12T00:00:00+05:30'),
-      synnefoStatus: 'Deactive',
+      synnefoStatus: 'Deactive', category: null,
     })
   })
 

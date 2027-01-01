@@ -16,6 +16,7 @@ import { env } from '../../config/env.js'
 import { findTabLink, findTotalLink, nextPageLink, parseActivationDetails, parseRangeForm } from './activations-parse.js'
 import { SynnefoLayoutError, SynnefoLoginError, SynnefoRequestError } from './errors.js'
 import { parseComplaintGrid, parseComplaintRemarks } from './complaints-parse.js'
+import { parseDeactivationList, parseDeactivationMonthUrl, parseDeactivationTable } from './deactivations-parse.js'
 import { findLinks, isLoginPage, parseGrid, parseLoginForm } from './parse.js'
 
 const MAX_HOPS = 5
@@ -256,10 +257,10 @@ export function createSynnefoClient({
     if (!jar.size || !gridUrl) return establish()
   }
 
-  function pageUrl(zoneName, page, { status = '', planExpiry = '' } = {}) {
+  function pageUrl(zoneName, page, { status = '' } = {}) {
     const url = new URL(gridUrl, `${base}/`)
     for (const f of FILTERS) {
-      const v = f === 'zone' ? zoneName : f === 'status' ? status : f === 'plan_expiry' ? planExpiry : ''
+      const v = f === 'zone' ? zoneName : f === 'status' ? status : ''
       url.searchParams.append(`Userdetails[${f}]`, v)
     }
     url.searchParams.append('Userdetails_sort', 'user')
@@ -305,26 +306,61 @@ export function createSynnefoClient({
     return parseGrid(html)
   }
 
+  // ── Deactivation categories (1 Jan 2027) ──
+
+  const MAX_CATEGORY_PAGES = 200
+
   /**
-   * One page of the customer grid, all zones, for ONE status code (renewal calls, spec 2026-12-19). Only a numeric status
-   * code and an optional `YYYY-MM` / `YYYY-MM-DD` expiry prefix go into the URL; anything else is a programming error.
+   * Every customer in the named "Deactivation categories" whose plan expired in `month`: the dashboard's table for that
+   * month, then each category's list, page by page. Links change every session, so a login page anywhere restarts the
+   * month in a fresh session, once. `complete` = every list held as many rows as Synnefo said.
+   * @param {{ month: string, categories: string[] }} args `month` is 'YYYY-MM' — the only value that goes into a URL
+   * @returns {Promise<{ rows: Record<string, string>[], complete: boolean }>} rows carry `category`
    */
-  async function fetchStatusPage({ page, status, planExpiry = '' } = {}) {
-    if (!/^\d{1,2}$/.test(String(status ?? ''))) throw new TypeError('Bad status code')
-    if (planExpiry !== '' && !/^\d{4}-\d{2}(-\d{2})?$/.test(planExpiry)) throw new TypeError('Bad expiry filter')
-    if (!Number.isInteger(page) || page < 1) throw new TypeError('Bad page')
+  async function fetchDeactivatedMonth({ month, categories } = {}) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month ?? '')) throw new TypeError('Bad month')
+    if (!Array.isArray(categories) || !categories.length) throw new TypeError('No categories')
     if (!enabled) throw new SynnefoRequestError()
+    const LOGGED_OUT = Symbol('logged out')
+    const walk = async () => {
+      const home = `${base}/`
+      const url = new URL(parseDeactivationMonthUrl(dashboard ?? ''), home)
+      url.searchParams.set('month_value1', month)
+      const page = await request(url.toString())
+      if (isLoginPage(page)) return LOGGED_OUT
+      const table = parseDeactivationTable(page)
+      // Another month's numbers, or a renamed category, must never pass as "nobody in it".
+      if (table.month !== month || categories.some((c) => !table.categories.has(c))) throw new SynnefoLayoutError()
+      const rows = []
+      let complete = true
+      for (const category of categories) {
+        const { count, href } = table.categories.get(category)
+        if (!count) continue
+        if (!href) throw new SynnefoLayoutError()
+        let next = new URL(href, home).toString()
+        let got = 0
+        for (let n = 0; next && n < MAX_CATEGORY_PAGES; n++) {
+          const html = await request(next)
+          if (isLoginPage(html)) return LOGGED_OUT
+          const list = parseDeactivationList(html)
+          rows.push(...list.rows.map((r) => ({ ...r, category })))
+          got += list.rows.length
+          if (list.total !== count) complete = false
+          next = list.next ? new URL(list.next, next).toString() : null
+        }
+        if (got !== count) complete = false
+      }
+      return { rows, complete }
+    }
     await ensureReady()
     const seen = epoch
-    const url = () => pageUrl('', page, { status: String(status), planExpiry })
-    let html = await request(url())
-    if (isLoginPage(html)) {
-      if (epoch === seen) await establish()
-      else await ensureReady()
-      html = await request(url())
-      if (isLoginPage(html)) throw new SynnefoLoginError()
-    }
-    return parseGrid(html)
+    const first = await walk()
+    if (first !== LOGGED_OUT) return first
+    if (epoch === seen) await establish()
+    else await ensureReady()
+    const second = await walk()
+    if (second === LOGGED_OUT) throw new SynnefoLoginError()
+    return second
   }
 
   // ── Complaints ──────────────────────────────────────────────────────────
@@ -581,7 +617,7 @@ const MAX_SUMMARY_PAGES = 20
     })
   }
 
-  return { enabled, fetchZonePage, fetchActivePage, fetchStatusPage, fetchComplaintPage, fetchComplaintRemarks, fetchEnquiryPage, fetchActivationDetails, reset }
+  return { enabled, fetchZonePage, fetchActivePage, fetchDeactivatedMonth, fetchComplaintPage, fetchComplaintRemarks, fetchEnquiryPage, fetchActivationDetails, reset }
 }
 
 // One client for the process (it holds the session). Under NODE_ENV=test it is
